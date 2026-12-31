@@ -187,8 +187,21 @@ Public Class Engine
         Return If(diff > 0, ItemState.NewerFolder, ItemState.NewerRar)
     End Function
 
-    Private Shared Function CrcOf(path As String, ct As CancellationToken, onBytes As Action(Of Long)) As UInteger?
+    ''' <summary>Checksums already worked out, so the second look just before the job doesn't read every file again.</summary>
+    Private ReadOnly _sums As New Dictionary(Of String, (Size As Long, Ticks As Long, Crc As UInteger))(StringComparer.OrdinalIgnoreCase)
+
+    ''' <summary>A comparison the user asks for reads the files themselves, also those whose size and date are as before.</summary>
+    Public Sub ForgetSums()
+        _sums.Clear()
+    End Sub
+
+    Private Function CrcOf(path As String, ct As CancellationToken, onBytes As Action(Of Long)) As UInteger?
         Try
+            Dim f As New FileInfo(path), size = f.Length, ticks = f.LastWriteTimeUtc.Ticks, known As (Size As Long, Ticks As Long, Crc As UInteger) = Nothing
+            If _sums.TryGetValue(path, known) AndAlso known.Size = size AndAlso known.Ticks = ticks Then
+                onBytes(size)
+                Return known.Crc
+            End If
             Dim h As New Crc32(), buf(1024 * 1024 - 1) As Byte
             Using fs As New FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite Or FileShare.Delete, 1, FileOptions.SequentialScan)
                 Do
@@ -199,6 +212,7 @@ Public Class Engine
                     onBytes(n)
                 Loop
             End Using
+            _sums(path) = (size, ticks, h.GetCurrentHashAsUInt32())
             Return h.GetCurrentHashAsUInt32()
         Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
             Return Nothing
@@ -212,7 +226,7 @@ Public Class Engine
             Where(Function(x) x.What <> Act.None).ToList()
     End Function
 
-    Public Function Sync(res As CompareResult, dir As Direction, deleteExtra As Boolean, password As String, testAfter As Boolean,
+    Public Function Sync(res As CompareResult, dir As Direction, deleteExtra As Boolean, password As String, testAll As Boolean,
                          ct As CancellationToken, report As Action(Of ProgressInfo), Optional level As Integer = -1) As SyncReport
         Dim plan = Chosen(res, dir, deleteExtra)
         Dim rep As New SyncReport()
@@ -227,7 +241,7 @@ Public Class Engine
                 Throw Changed(p.Item.Rel)
             End If
         Next
-        If dir = Direction.FolderToRar Then ToArchive(res, plan, password, testAfter, level, ct, report, rep) Else ToFolder(res, plan, password, ct, report, rep)
+        If dir = Direction.FolderToRar Then ToArchive(res, plan, password, testAll, level, ct, report, rep) Else ToFolder(res, plan, password, ct, report, rep)
         Return rep
     End Function
 
@@ -267,7 +281,7 @@ Public Class Engine
         If password = "" OrElse Not arc.Exists OrElse arc.HeadersEncrypted Then Return
         Dim e = arc.Entries.Where(Function(x) x.Encrypted AndAlso x.Size > 0 AndAlso Not x.IsDir AndAlso x.Target = "").OrderBy(Function(x) x.Size).FirstOrDefault()
         If e Is Nothing Then Return
-        Dim r = tool.Test(arc.FilePath, e.Rel, password, ct, Nothing)
+        Dim r = tool.Test(arc.FilePath, {e.Rel}, password, ct, Nothing)
         If r.BadPassword Then Throw New PasswordNeededException(True)
         If r.Failed Then Throw New SyncException(T("Δεν μπόρεσα να ελέγξω τον κωδικό. Δεν πείραξα τίποτα", "The password could not be checked. Nothing was touched") & tool.Explain(r))
     End Sub
@@ -308,15 +322,64 @@ Public Class Engine
         End Try
     End Function
 
-    ''' <param name="putBytes">-1 when nothing is added.</param>
-    Private Shared Function StagesOf(arc As ArchiveInfo, level As Integer, putBytes As Long, deletes As Boolean, testAfter As Boolean, copies As Boolean) As List(Of Stage)
-        Dim list As New List(Of Stage), size = If(arc.Exists, New FileInfo(arc.FilePath).Length, 0L)
-        If arc.Exists AndAlso copies Then list.Add(New Stage("copy", size))
-        If putBytes >= 0 Then list.Add(New Stage(arc.Kind.ToString() & level, putBytes, size))
-        If deletes Then list.Add(New Stage("delete", size))
-        If testAfter Then list.Add(New Stage("test" & arc.Kind.ToString(), arc.Entries.Sum(Function(e) e.Size) + Math.Max(0, putBytes)))
-        list.Add(New Stage("check", 0))
+    ''' <summary>What a solid archive must unpack and compress again when these files in it are replaced or deleted. New files are just added at the end.</summary>
+    Private Shared Function Repack(arc As ArchiveInfo, hit As IEnumerable(Of CompareItem)) As Long
+        If Not arc.IsSolid Then Return 0
+        Dim old = hit.Where(Function(i) Not i.IsDir AndAlso i.InRar IsNot Nothing).Select(Function(i) i.InRar).ToList()
+        If old.Count = 0 Then Return 0
+        If arc.Kind = ArchiveKind.Rar Then Return arc.Entries.Sum(Function(e) e.Size)
+        Dim blocks = old.Select(Function(e) e.Block).ToHashSet()
+        Return arc.Entries.Where(Function(e) blocks.Contains(e.Block)).Sum(Function(e) e.Size)
+    End Function
+
+    ''' <summary>
+    ''' Everything the finished archive will hold, when all of it is in the folder too: then it can be compressed from the start.
+    ''' Nothing when something in the archive is not there, or could not be written again the same way.
+    ''' </summary>
+    Private Shared Function AllInFolder(res As CompareResult, puts As List(Of CompareItem), dels As List(Of CompareItem)) As List(Of CompareItem)
+        Dim arc = res.Archive
+        If Not arc.Exists OrElse Not arc.IsSolid Then Return Nothing
+        If res.Prefix <> "" AndAlso arc.Kind <> ArchiveKind.Rar AndAlso Not Path.GetFileName(res.Folder).Equals(res.Prefix, StringComparison.OrdinalIgnoreCase) Then Return Nothing ' 7-Zip would need a copy of all the files
+        If arc.AnyEncrypted AndAlso arc.Entries.Any(Function(e) Not e.IsDir AndAlso e.Size > 0 AndAlso Not e.Encrypted) Then Return Nothing
+        Dim going As New HashSet(Of CompareItem)(dels), coming As New HashSet(Of CompareItem)(puts), items As New Dictionary(Of Entry, CompareItem)
+        For Each i In res.Items
+            If i.InRar IsNot Nothing Then items(i.InRar) = i
+        Next
+        Dim list As New List(Of CompareItem)(puts)
+        For Each e In arc.Entries
+            Dim i As CompareItem = Nothing
+            If e.IsSpecial OrElse e.Target <> "" OrElse Not items.TryGetValue(e, i) Then Return Nothing
+            If going.Contains(i) OrElse coming.Contains(i) Then Continue For
+            If i.State <> ItemState.Same OrElse i.InFolder Is Nothing Then Return Nothing
+            list.Add(i)
+        Next
         Return list
+    End Function
+
+    ''' <summary>
+    ''' The quicker of two ways, with its stages. Changing a solid archive compresses it again once for the files that go in and once more
+    ''' for those that go out, so starting anew from the folder can take half the time. Fresh = Nothing: change the archive that is there.
+    ''' </summary>
+    Private Function Route(res As CompareResult, puts As List(Of CompareItem), dels As List(Of CompareItem), level As Integer, testAll As Boolean, copies As Boolean,
+                           mayStartAnew As Boolean) As (Fresh As List(Of CompareItem), Stages As List(Of Stage), TestEverything As Boolean)
+        Dim arc = res.Archive, key = arc.Kind.ToString() & level, test = "test" & arc.Kind.ToString()
+        Dim size = If(arc.Exists, New FileInfo(arc.FilePath).Length, 0L), putBytes = puts.Sum(Function(i) i.InFolder.Size)
+        Dim forPuts = Repack(arc, puts), forDels = Repack(arc, dels), list As New List(Of Stage)
+        ' Only what was compressed now needs a test. The rest was carried over as it was.
+        Dim everything = testAll OrElse Not arc.Exists OrElse forPuts + forDels > 0
+        If arc.Exists AndAlso copies Then list.Add(New Stage("copy", size))
+        If puts.Count > 0 Then list.Add(New Stage(key, putBytes + forPuts, size))
+        If dels.Count > 0 Then list.Add(New Stage(If(forDels > 0, key, "delete"), If(forDels > 0, forDels, size)))
+        If everything OrElse puts.Count > 0 Then list.Add(New Stage(test, If(everything OrElse arc.IsSolid, arc.Entries.Sum(Function(e) e.Size), 0) + putBytes))
+        list.Add(New Stage("check", 0))
+        If mayStartAnew AndAlso forPuts + forDels > 0 Then
+            Dim fresh = AllInFolder(res, puts, dels)
+            If fresh IsNot Nothing Then
+                Dim bytes = fresh.Sum(Function(i) i.InFolder.Size), anew As New List(Of Stage) From {New Stage(key, bytes), New Stage(test, bytes), New Stage("check", 0)}
+                If JobMeter.Total(anew, _book) < JobMeter.Total(list, _book) Then Return (fresh, anew, True)
+            End If
+        End If
+        Return (Nothing, list, everything)
     End Function
 
     ''' <summary>In a solid archive everything before a file must be unpacked too.</summary>
@@ -325,12 +388,12 @@ Public Class Engine
     End Function
 
     ''' <summary>Seconds the job will probably take. Rough = this computer has not done such a job before.</summary>
-    Public Function Forecast(res As CompareResult, dir As Direction, deleteExtra As Boolean, testAfter As Boolean, level As Integer) As (Seconds As Double, Rough As Boolean)
+    Public Function Forecast(res As CompareResult, dir As Direction, deleteExtra As Boolean, testAll As Boolean, level As Integer) As (Seconds As Double, Rough As Boolean)
         Dim plan = Chosen(res, dir, deleteExtra), stages As List(Of Stage)
         Dim puts = plan.Where(Function(p) p.What <> Act.Delete).Select(Function(p) p.Item).ToList()
         If dir = Direction.FolderToRar Then
-            stages = StagesOf(res.Archive, PackingOf(res.Archive, res.Folder, res.Items, level).Level, If(puts.Count > 0, puts.Sum(Function(i) i.InFolder.Size), -1),
-                              plan.Any(Function(p) p.What = Act.Delete), testAfter, Not HardLink.Likely(res.Archive.FilePath))
+            stages = Route(res, puts, plan.Where(Function(p) p.What = Act.Delete).Select(Function(p) p.Item).ToList(), PackingOf(res.Archive, res.Folder, res.Items, level).Level,
+                           testAll, Not HardLink.Likely(res.Archive.FilePath), True).Stages
         Else
             stages = {New Stage("unpack" & res.Archive.Kind.ToString(), UnpackBytes(res.Archive, puts.Where(Function(i) Not i.IsDir).ToList()))}.ToList()
         End If
@@ -338,7 +401,7 @@ Public Class Engine
     End Function
 
     ''' <summary>All the work is done on a copy; the real RAR is swapped only after the copy was read back.</summary>
-    Private Sub ToArchive(res As CompareResult, plan As List(Of (Item As CompareItem, What As Act)), password As String, testAfter As Boolean, level As Integer,
+    Private Sub ToArchive(res As CompareResult, plan As List(Of (Item As CompareItem, What As Act)), password As String, testAll As Boolean, level As Integer,
                       ct As CancellationToken, report As Action(Of ProgressInfo), rep As SyncReport)
         Dim arc = res.Archive
         If arc.ReadOnlyReason <> "" Then Throw New SyncException(arc.ReadOnlyReason)
@@ -380,25 +443,41 @@ Public Class Engine
         End If
 
         Dim how = PackingOf(arc, res.Folder, res.Items, level)
-        Dim since = Date.UtcNow
+        CheckPassword(tool, arc, password, ct)
+        ' A file that has changed since the comparison shows up at the end. Then it is done the other way, which leaves such files alone.
+        If Not Write(res, puts, dels, gone, work, password, testAll, how, True, ct, report, rep) Then Write(res, puts, dels, gone, work, password, testAll, how, False, ct, report, rep)
+    End Sub
+
+    ''' <summary>Makes the new archive and puts it in place. False = started anew and a file that should stay as it was came out different.</summary>
+    Private Function Write(res As CompareResult, puts As List(Of CompareItem), dels As List(Of CompareItem), gone As HashSet(Of String), work As String, password As String,
+                           testAll As Boolean, how As Packing, mayStartAnew As Boolean, ct As CancellationToken, report As Action(Of ProgressInfo), rep As SyncReport) As Boolean
+        Dim arc = res.Archive, tool = _tools(arc.Kind), home = Path.GetDirectoryName(arc.FilePath), since = Date.UtcNow
+        Dim full = Function(rel As String) If(res.Prefix = "", rel, res.Prefix & "\" & rel)
         Try
-            CheckPassword(tool, arc, password, ct)
-            Dim linked = arc.Exists AndAlso HardLink.Create(work, arc.FilePath)
+            Dim way = Route(res, puts, dels, how.Level, testAll, False, mayStartAnew)
+            Dim linked = arc.Exists AndAlso way.Fresh Is Nothing AndAlso HardLink.Create(work, arc.FilePath)
             Dim putBytes = puts.Sum(Function(i) i.InFolder.Size), size = If(arc.Exists, New FileInfo(arc.FilePath).Length, 0L)
             ' Each program writes a whole new file before it lets go of the one it had.
-            NeedSpace(home, putBytes + size * If(linked AndAlso (puts.Count = 0 OrElse dels.Count = 0), 1, 2))
-            Dim meter As New JobMeter(StagesOf(arc, how.Level, If(puts.Count > 0, putBytes, -1), dels.Count > 0, testAfter, Not linked), _book, report)
-            If arc.Exists AndAlso Not linked Then
+            NeedSpace(home, putBytes + size * If(way.Fresh IsNot Nothing OrElse (linked AndAlso (puts.Count = 0 OrElse dels.Count = 0)), 1, 2))
+            If way.Fresh Is Nothing AndAlso Not linked Then way = Route(res, puts, dels, how.Level, testAll, True, False)
+            Dim meter As New JobMeter(way.Stages, _book, report)
+            If way.Fresh IsNot Nothing Then
+                how.Solid = True : how.Recovery = arc.HasRecovery : how.CommentFrom = arc.FilePath
+                meter.Begin(arc.Kind.ToString() & how.Level, T("Συμπιέζω από την αρχή, εδώ είναι πιο γρήγορο…", "Compressing from the start, which is quicker here…"))
+                Dim r = tool.Add(work, res.Folder, way.Fresh.Select(Function(i) i.InFolder.Rel).ToList(), res.Prefix, password, how, ct, Sub(p) meter.Advance(p))
+                how.Solid = False : how.Recovery = False : how.CommentFrom = ""
+                If r.Failed Then Throw New SyncException(T("Το πρόγραμμα συμπίεσης σταμάτησε. Το ¤ σου δεν άλλαξε", "The compression program stopped. Your ¤ was not changed") & tool.Explain(r))
+            ElseIf arc.Exists AndAlso Not linked Then
                 meter.Begin("copy", T("Ετοιμάζω αντίγραφο του αρχείου ¤…", "Making a copy of the ¤ file…"))
                 CopyFile(arc.FilePath, work, ct, Sub(p) meter.Advance(p))
             End If
-            If puts.Count > 0 Then
+            If puts.Count > 0 AndAlso way.Fresh Is Nothing Then
                 meter.Begin(arc.Kind.ToString() & how.Level, T("Γράφω στο ¤…", "Writing to the ¤…"))
                 Dim r = tool.Add(work, res.Folder, puts.Select(Function(i) i.InFolder.Rel).ToList(), res.Prefix, password, how, ct, Sub(p) meter.Advance(p))
                 If r.Failed Then Throw New SyncException(T("Το πρόγραμμα συμπίεσης σταμάτησε. Το ¤ σου δεν άλλαξε", "The compression program stopped. Your ¤ was not changed") & tool.Explain(r))
             End If
-            If dels.Count > 0 AndAlso File.Exists(work) Then
-                meter.Begin("delete", T("Διαγράφω από το ¤…", "Deleting from the ¤…"))
+            If dels.Count > 0 AndAlso way.Fresh Is Nothing AndAlso File.Exists(work) Then
+                meter.Begin(If(Repack(arc, dels) > 0, arc.Kind.ToString() & how.Level, "delete"), T("Διαγράφω από το ¤…", "Deleting from the ¤…"))
                 Dim r = tool.Delete(work, dels.Select(Function(d) d.InRar.Rel).ToList(), password, ct, Sub(p) meter.Advance(p))
                 If r.Failed Then Throw New SyncException(T("Το πρόγραμμα συμπίεσης σταμάτησε στη διαγραφή. Το ¤ σου δεν άλλαξε", "The compression program stopped while deleting. Your ¤ was not changed") & tool.Explain(r))
             End If
@@ -406,14 +485,16 @@ Public Class Engine
             ' Only a level that is certain is written down, not a guess about somebody else's ZIP.
             If arc.Kind = ArchiveKind.Zip AndAlso puts.Count > 0 AndAlso (how.Known OrElse Not arc.Exists) AndAlso File.Exists(work) AndAlso ArchiveTool.StampOf(work) <> arc.Stamp Then ZipNote.Write(work, ZipNote.Read(work), how.Level)
             If Not File.Exists(work) Then Throw New SyncException(T("Δεν μπόρεσα να διαβάσω κανένα από τα αρχεία. Το ¤ δεν άλλαξε.", "None of the files could be read. The ¤ was not changed."))
-            If testAfter Then
+            Dim now = tool.List(work, password, ct)
+            Dim written As New HashSet(Of String)(puts.Where(Function(i) Not i.IsDir).Select(Function(i) full(i.Rel)), StringComparer.OrdinalIgnoreCase)
+            Dim names = now.Entries.Where(Function(e) Not e.IsDir AndAlso written.Contains(e.Rel)).Select(Function(e) e.Rel).ToList()
+            If way.TestEverything OrElse names.Count > 0 Then
                 meter.Begin("test" & arc.Kind.ToString(), T("Δοκιμάζω το νέο ¤…", "Testing the new ¤…"))
-                Dim r = tool.Test(work, "", password, ct, Sub(p) meter.Advance(p))
+                Dim r = tool.Test(work, If(way.TestEverything, Nothing, names), password, ct, Sub(p) meter.Advance(p))
                 If r.Failed OrElse r.Code <> 0 Then Throw New SyncException(T("Το νέο ¤ δεν πέρασε τη δοκιμή. Κράτησα το παλιό όπως ήταν", "The new ¤ failed the test. The old one was kept as it was") & tool.Explain(r))
             End If
 
             meter.Begin("check", T("Επιβεβαιώνω…", "Checking the result…"))
-            Dim now = tool.List(work, password, ct)
             meter.Finish()
             Dim have As New Dictionary(Of String, Entry)(StringComparer.OrdinalIgnoreCase), dirs As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
             For Each e In now.Entries
@@ -425,7 +506,8 @@ Public Class Engine
             For Each e In arc.Entries
                 Dim n As Entry = Nothing
                 If gone.Contains(e.Rel) OrElse touched.Contains(e.Rel) Then Continue For
-                If Not have.TryGetValue(e.Rel, n) OrElse n.Size <> e.Size Then
+                If way.Fresh IsNot Nothing AndAlso Not e.IsDir AndAlso (Not have.TryGetValue(e.Rel, n) OrElse n.Size <> e.Size OrElse (n.Crc.HasValue AndAlso e.Crc.HasValue AndAlso n.Crc.Value <> e.Crc.Value)) Then Return False
+                If Not (e.IsDir AndAlso dirs.Contains(e.Rel)) AndAlso (Not have.TryGetValue(e.Rel, n) OrElse n.Size <> e.Size) Then
                     Throw New SyncException(T($"Στο νέο ¤ λείπει το «{e.Rel}», που δεν έπρεπε να πειραχτεί. Κράτησα το παλιό όπως ήταν.",
                                               $"""{e.Rel}"" is missing from the new ¤ and should not have been touched. The old one was kept as it was."))
                 End If
@@ -444,14 +526,15 @@ Public Class Engine
             For Each d In dels
                 If have.ContainsKey(d.InRar.Rel) Then rep.Problems.Add(d.Rel & T(": δεν διαγράφηκε", ": was not deleted")) Else If Not d.IsDir Then rep.Deleted += 1
             Next
-            If rep.Added + rep.Replaced + rep.Deleted = 0 AndAlso rep.Problems.Count > 0 Then Return
+            If rep.Added + rep.Replaced + rep.Deleted = 0 AndAlso rep.Problems.Count > 0 Then Return True
 
             ct.ThrowIfCancellationRequested()
             SwapIn(arc, work, rep.Problems)
+            Return True
         Finally
             Sweep(home, work, since)
         End Try
-    End Sub
+    End Function
 
     ''' <summary>Puts the finished copy in the place of the archive; the old one goes to the Recycle Bin.</summary>
     Private Sub SwapIn(arc As ArchiveInfo, work As String, problems As List(Of String))
@@ -490,7 +573,7 @@ Public Class Engine
         Dim key = "test" & kind.Value.ToString()
         Dim meter As New JobMeter({New Stage(key, arc.Entries.Sum(Function(e) e.Size))}, _book, report)
         meter.Begin(key, T("Δοκιμάζω το ¤…", "Testing the ¤…"))
-        Dim r = tool.Test(file, "", If(arc.AnyEncrypted, password, ""), ct, Sub(p) meter.Advance(p))
+        Dim r = tool.Test(file, Nothing, If(arc.AnyEncrypted, password, ""), ct, Sub(p) meter.Advance(p))
         If r.BadPassword Then Throw New PasswordNeededException(True)
         If r.Failed OrElse r.Code <> 0 Then Throw New SyncException(T("Το ¤ ΔΕΝ πέρασε τη δοκιμή", "The ¤ FAILED the test") & tool.Explain(r))
         meter.Finish()
@@ -551,7 +634,7 @@ Public Class Engine
             If r.Failed OrElse Not File.Exists(work) Then Throw New SyncException(T("Το πρόγραμμα συμπίεσης σταμάτησε. Το ¤ σου δεν άλλαξε", "The compression program stopped. Your ¤ was not changed") & tool.Explain(r))
             If arc.Kind = ArchiveKind.Zip Then ZipNote.Write(work, ZipNote.Read(arc.FilePath), how.Level)
             meter.Begin("test" & arc.Kind.ToString(), T("Δοκιμάζω το νέο ¤…", "Testing the new ¤…"))
-            r = tool.Test(work, "", password, ct, Sub(p) meter.Advance(p))
+            r = tool.Test(work, Nothing, password, ct, Sub(p) meter.Advance(p))
             If r.Failed OrElse r.Code <> 0 Then Throw New SyncException(T("Το νέο ¤ δεν πέρασε τη δοκιμή. Κράτησα το παλιό όπως ήταν", "The new ¤ failed the test. The old one was kept as it was") & tool.Explain(r))
             meter.Begin("check", T("Επιβεβαιώνω…", "Checking the result…"))
             Dim have = tool.List(work, password, ct).Entries.Where(Function(e) Not e.IsDir).ToDictionary(Function(e) e.Rel, StringComparer.OrdinalIgnoreCase)

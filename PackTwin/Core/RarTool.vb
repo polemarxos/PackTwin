@@ -107,10 +107,10 @@ Public Class RarTool
         Return r
     End Function
 
-    Public Overrides Function Test(archive As String, only As String, password As String, ct As CancellationToken, onPercent As Action(Of Integer)) As ToolRun
+    Public Overrides Function Test(archive As String, only As IReadOnlyList(Of String), password As String, ct As CancellationToken, onPercent As Action(Of Integer)) As ToolRun
         Dim a As New List(Of String) From {"t", "-cfg-", "-scul", "-scfr", "-r-", "-idc", PwSwitch(password), "--", archive}
-        Dim r = If(only = "", Run(Exe, Path.GetDirectoryName(archive), a, password, ct, onPercent),
-                   WithList({only}, ListEncoding, Function(f) Run(Exe, Path.GetDirectoryName(archive), a.Append("@" & f), password, ct, onPercent)))
+        Dim r = If(only Is Nothing, Run(Exe, Path.GetDirectoryName(archive), a, password, ct, onPercent),
+                   WithList(only, ListEncoding, Function(f) Run(Exe, Path.GetDirectoryName(archive), a.Append("@" & f), password, ct, onPercent)))
         r.Failed = r.Code <> 0
         Return r
     End Function

@@ -38,7 +38,8 @@ Public MustInherit Class ArchiveTool
     Public MustOverride Function Extract(archive As String, names As IReadOnlyList(Of String), dest As String, password As String,
                                          ct As CancellationToken, onPercent As Action(Of Integer)) As ToolRun
     ''' <param name="only">One file, or "" for all.</param>
-    Public MustOverride Function Test(archive As String, only As String, password As String, ct As CancellationToken, onPercent As Action(Of Integer)) As ToolRun
+    ''' <param name="only">Names inside the archive, or Nothing for everything.</param>
+    Public MustOverride Function Test(archive As String, only As IReadOnlyList(Of String), password As String, ct As CancellationToken, onPercent As Action(Of Integer)) As ToolRun
     Public MustOverride Function Explain(r As ToolRun) As String
 
     Public Shared Function StampOf(file As String) As String

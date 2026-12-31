@@ -14,7 +14,7 @@ End Class
 Public Class Settings
     Public Property Language As String = ""
     Public Property RarExe As String = ""
-    Public Property TestAfter As Boolean = True
+    Public Property TestAll As Boolean = False
     Public Property CheckContents As Boolean = False
     Public Property ToRar As Boolean = True
     Public Property CheckUpdates As Boolean = True

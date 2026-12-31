@@ -111,8 +111,8 @@ Public Class SettingsDialog
                                 End Using
                             End Sub
         row.Controls.Add(_exe) : row.Controls.Add(b) : Body.Controls.Add(row)
-        _test.Text = T("Δοκιμή του νέου συμπιεσμένου πριν αντικαταστήσει το παλιό (πιο αργό, πιο σίγουρο)", "Test the new archive before it replaces the old one (slower, safer)")
-        _test.Checked = s.TestAfter
+        _test.Text = T("Δοκιμή ολόκληρου του συμπιεσμένου σε κάθε συγχρονισμό, όχι μόνο των νέων αρχείων (πιο αργό)", "Test the whole archive at every synchronization, not only the new files (slower)")
+        _test.Checked = s.TestAll
         Body.Controls.Add(_test)
         _deep.Text = T("Σύγκριση και των περιεχομένων, όχι μόνο μεγέθους και ημερομηνίας (πιο αργό)", "Compare the contents too, not only size and date (slower)")
         _deep.Checked = s.CheckContents
@@ -141,7 +141,7 @@ Public Class SettingsDialog
             Else
                 _s.Language = If(_lang.SelectedIndex = 0, "el", "en")
                 _s.RarExe = _exe.Text.Trim()
-                _s.TestAfter = _test.Checked
+                _s.TestAll = _test.Checked
                 _s.CheckUpdates = _news.Checked
                 _s.CheckContents = _deep.Checked
                 _s.Save()

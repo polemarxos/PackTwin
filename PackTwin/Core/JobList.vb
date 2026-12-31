@@ -115,7 +115,7 @@ Public Class JobRunner
     Private ReadOnly _engine As Engine
     Private ReadOnly _passwords As New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)
     Private ReadOnly _ask As Func(Of Job, Boolean, String)
-    Public Property TestAfter As Boolean = True
+    Public Property TestAll As Boolean
     Public Property CheckContents As Boolean
     ''' <param name="ask">Asks for a password (job, the last one was wrong). "" = skip this line.</param>
     Public Sub New(engine As Engine, ask As Func(Of Job, Boolean, String))
@@ -164,7 +164,7 @@ Public Class JobRunner
             If p.What = Act.Replace AndAlso p.Item.OverwritesNewer(j.Dir) Then c.Older += 1
             If p.What <> Act.Delete Then c.Bytes += If(j.ToArchive, p.Item.InFolder, p.Item.InRar).Size
         Next
-        If c.Any Then c.Seconds = _engine.Forecast(r, j.Dir, j.DeleteExtra, TestAfter, j.Level).Seconds
+        If c.Any Then c.Seconds = _engine.Forecast(r, j.Dir, j.DeleteExtra, TestAll, j.Level).Seconds
         j.Plan = c
         j.Status = If(c.Any, JobStatus.Todo, JobStatus.Same)
         If c.Any Then
@@ -190,6 +190,7 @@ Public Class JobRunner
     End Sub
 
     Public Sub Compare(jobs As IReadOnlyList(Of Job), ct As CancellationToken, report As Action(Of ProgressInfo), changed As Action(Of Job))
+        _engine.ForgetSums()
         For n = 0 To jobs.Count - 1
             ct.ThrowIfCancellationRequested()
             Dim j = jobs(n), at = n
@@ -239,7 +240,7 @@ Public Class JobRunner
                                   If Not was.Contains(i.Rel) Then unseen += 1
                               Next
                               Recount(j)
-                              If j.Status = JobStatus.Todo Then rep = _engine.Sync(j.Result, j.Dir, j.DeleteExtra, PasswordOf(j), TestAfter, ct, tell, j.Level)
+                              If j.Status = JobStatus.Todo Then rep = _engine.Sync(j.Result, j.Dir, j.DeleteExtra, PasswordOf(j), TestAll, ct, tell, j.Level)
                           End Sub) Then
                 Dim more = If(unseen > 0, T(" Στο μεταξύ προέκυψαν κι άλλες αλλαγές, που δεν έγιναν. Κάνε ξανά σύγκριση.", " Other changes have come up meanwhile and were not made. Compare again."), "")
                 j.LastReport = If(rep, New SyncReport())

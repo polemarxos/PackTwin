@@ -76,6 +76,7 @@ Public Class SevenTool
                     Dim c As UInteger
                     If UInteger.TryParse(value, NumberStyles.HexNumber, CultureInfo.InvariantCulture, c) Then cur.Crc = c
                 Case "Encrypted" : If value = "+" Then cur.Encrypted = True : info.AnyEncrypted = True
+                Case "Block" : Integer.TryParse(value, cur.Block)
                 Case "Method" : ReadMethod(cur, value, info)
             End Select
         Next
@@ -216,9 +217,9 @@ Public Class SevenTool
         Return r
     End Function
 
-    Public Overrides Function Test(archive As String, only As String, password As String, ct As CancellationToken, onPercent As Action(Of Integer)) As ToolRun
-        If only = "" Then Return Run(Path.GetDirectoryName(archive), {"t", "--", archive}, password, ct, onPercent)
-        Return WithList({only}, Utf8, Function(f) Run(Path.GetDirectoryName(archive), {"t", "-i@" & f, "--", archive}, password, ct, onPercent))
+    Public Overrides Function Test(archive As String, only As IReadOnlyList(Of String), password As String, ct As CancellationToken, onPercent As Action(Of Integer)) As ToolRun
+        If only Is Nothing Then Return Run(Path.GetDirectoryName(archive), {"t", "--", archive}, password, ct, onPercent)
+        Return WithList(only, Utf8, Function(f) Run(Path.GetDirectoryName(archive), {"t", "-i@" & f, "--", archive}, password, ct, onPercent))
     End Function
 
     Public Overrides Function Explain(r As ToolRun) As String

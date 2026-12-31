@@ -501,7 +501,7 @@ Public Class MainForm
 
     Private Async Function Run(work As Action(Of CancellationToken, Action(Of ProgressInfo))) As Task(Of Boolean)
         _cts = New CancellationTokenSource()
-        _runner.TestAfter = _s.TestAfter : _runner.CheckContents = _s.CheckContents
+        _runner.TestAll = _s.TestAll : _runner.CheckContents = _s.CheckContents
         Dim sent = 0L, lastText = "", note = "", ok = False
         Dim ui As New Progress(Of ProgressInfo)(Sub(p)
                                                     If _cts Is Nothing Then Return

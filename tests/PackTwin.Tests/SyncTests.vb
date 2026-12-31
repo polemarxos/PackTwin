@@ -318,6 +318,53 @@ Public MustInherit Class SyncTests
         Assert.Equal({"1.txt", "2.txt"}, _e.Compare(_f, _a, "", "", False, CancellationToken.None, Sub(p) Return).Archive.Entries.Select(Function(x) x.Rel).OrderBy(Function(x) x))
     End Sub
 
+    ''' <summary>A solid archive with a file to replace, one to delete and one to add. Returns what the progress said.</summary>
+    Private Function SolidSync(change As Action, Optional del As Boolean = True, Optional pw As String = "") As HashSet(Of String)
+        For Each n In {"keep.txt", "old.txt", "sub\more.txt"} : Put(n, "one") : Next
+        Put("gone.txt", "x")
+        Dim a As New List(Of String) From {"a", "-idq", "-r"}
+        If Kind = ArchiveKind.Rar Then a.Add("-s")
+        If pw <> "" Then a.Add("-p" & pw)
+        a.AddRange({_a, If(Kind = ArchiveKind.Rar, "*", ".")})
+        Assert.Equal(0, RarCmd(_f, a.ToArray()))
+        File.Delete(Path.Combine(_f, "gone.txt")) : Put("old.txt", "two", 5) : Put("new.txt", "n")
+        change()
+        Dim said As New HashSet(Of String)
+        Dim c = Cmp(pw)
+        Assert.Equal(Kind <> ArchiveKind.Zip, c.Archive.IsSolid)
+        Dim r = _e.Sync(c, Direction.FolderToRar, del, pw, False, CancellationToken.None, Sub(p) said.Add(p.Text))
+        Assert.Empty(r.Problems) : Assert.Equal(1, r.Added) : Assert.Equal(1, r.Replaced) : Assert.Equal(If(del, 1, 0), r.Deleted)
+        Assert.Single(_bin)
+        Return said
+    End Function
+    Private Shared Function StartedAnew(said As HashSet(Of String)) As Boolean
+        Return said.Any(Function(t1) t1.StartsWith("Συμπιέζω από την αρχή", StringComparison.Ordinal) OrElse t1.StartsWith("Compressing from the start", StringComparison.Ordinal))
+    End Function
+
+    <Fact> Public Sub Solid_IsCompressedOnceNotTwice()
+        Dim said = SolidSync(Sub() Return)
+        Assert.Equal(Kind <> ArchiveKind.Zip, StartedAnew(said))
+        Assert.Equal(Kind <> ArchiveKind.Zip, Cmp().Archive.IsSolid)
+        AllSame()
+    End Sub
+
+    <Fact> Public Sub Solid_WithPassword()
+        Assert.Equal(Kind <> ArchiveKind.Zip, StartedAnew(SolidSync(Sub() Return, pw:="pw1")))
+        Assert.All(Cmp("pw1").Archive.Entries.Where(Function(e) Not e.IsDir), Sub(e) Assert.True(e.Encrypted))
+        AllSame("pw1")
+    End Sub
+
+    <Fact> Public Sub Solid_FileOnlyInTheArchiveIsKept()
+        Assert.False(StartedAnew(SolidSync(Sub() Return, del:=False)))
+        Assert.Equal(ItemState.OnlyRar, StateOf(Cmp(), "gone.txt"))
+    End Sub
+
+    <Fact> Public Sub Solid_SecretlyChangedFileStaysAsItWas()
+        SolidSync(Sub() Put("keep.txt", "ONE")) ' same size and date, so the comparison calls it the same
+        Assert.Equal(ItemState.Differs, StateOf(Cmp(deep:=True), "keep.txt"))
+        Assert.Equal(ItemState.Same, StateOf(Cmp(deep:=True), "old.txt"))
+    End Sub
+
     <Fact> Public Sub List_UntickedFileStaysOut()
         Put("a.txt", "1") : Put("b.txt", "2")
         Dim jobs = {New Job With {.Folder = _f, .Archive = _a}}, run As New JobRunner(_e, Function(x, w) "")

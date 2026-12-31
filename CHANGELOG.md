@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.1
+
+- Much faster for "solid" archives (most 7z files, and RAR files made with the solid option). They were compressed again twice, once for the files that go in and once for those that go out. Now it happens once.
+- After synchronizing, only what was compressed now is tested, not the parts that were carried over unchanged. The button "Test" or a new setting still tests everything.
+- With "Compare the contents too", files are no longer read a second time just before synchronizing.
+- The time shown beforehand now takes solid archives into account.
+
 ## 1.2.0
 
 - One window with one list: every folder and its archive is a line of the list, also when there is only one.

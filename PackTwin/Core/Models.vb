@@ -46,6 +46,8 @@ Public Class Entry
     ''' <summary>7z and ZIP: Deflate, LZMA2, …</summary>
     Public Property Method As String = ""
     Public Property DictBytes As Long
+    ''' <summary>7z: files with the same number are compressed as one piece.</summary>
+    Public Property Block As Integer
 End Class
 
 Public Enum ArchiveKind
