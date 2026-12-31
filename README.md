@@ -20,6 +20,8 @@ Portable Windows app (VB.NET, .NET 10) that compares a folder with a RAR, ZIP or
 
 ![PackTwin](docs/window.png)
 
+![The list of archives](docs/list.png)
+
 Nothing else to install. The first time it is needed, 7-Zip (7-zip.org) is downloaded to the `tools` folder next to the app. For RAR files it uses the WinRAR of the computer; if there is none, it asks and downloads WinRAR's Rar.exe from rarlab.com. WinRAR is trial software and needs a licence after 40 days. The versions and their SHA-256 are fixed in `PackTwin/Core/ToolStore.vb`.
 
 Build: `dotnet build PackTwin`. Tests need `rar` and `7zz` (`RAR_EXE`, `SEVEN_EXE`): `dotnet test tests/PackTwin.Tests`.
