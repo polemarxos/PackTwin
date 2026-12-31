@@ -329,6 +329,24 @@ Public MustInherit Class SyncTests
         Assert.Equal(ItemState.OnlyFolder, StateOf(Cmp(), "b.txt"))
     End Sub
 
+    <Fact> Public Sub List_TestFindsADamagedArchive()
+        Dim noise(200000) As Byte : Call New Random(5).NextBytes(noise)
+        File.WriteAllBytes(Path.Combine(_f, "noise.bin"), noise) : Put("a.txt", "1")
+        Dim jobs = {New Job With {.Folder = _f, .Archive = _a}}, run As New JobRunner(_e, Function(x, w) "")
+        Dim test = Sub() run.Test(jobs, CancellationToken.None, Sub(p) Return, Sub(x) Return)
+        test()
+        Assert.Equal(JobStatus.Failed, jobs(0).Status) ' there is no archive yet
+        run.Compare(jobs, CancellationToken.None, Sub(p) Return, Sub(x) Return)
+        run.Sync(jobs, CancellationToken.None, Sub(p) Return, Sub(x) Return)
+        Dim good = File.ReadAllBytes(_a)
+        test()
+        Assert.Equal(JobStatus.Done, jobs(0).Status) : Assert.EndsWith(" 2", jobs(0).Tested)
+        Assert.Equal(good, File.ReadAllBytes(_a))
+        good(100000) = CByte(good(100000) Xor 255) : File.WriteAllBytes(_a, good)
+        test()
+        Assert.Equal(JobStatus.Failed, jobs(0).Status) : Assert.Equal("", jobs(0).Tested) : Assert.NotEqual("", jobs(0).Message)
+    End Sub
+
     <Fact> Public Sub List_AsksForThePasswordOnce()
         Put("a.txt", "1") : RarCmd(_f, "a", "-idq", "-ppw1", _a, "a.txt") : Put("b.txt", "2")
         Dim asked = 0, answers = {"bad", "pw1"}

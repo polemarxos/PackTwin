@@ -5,6 +5,7 @@
 - One window with one list: every folder and its archive is a line of the list, also when there is only one.
 - Compare always comes first. Below the list you see every file that will be added, updated or deleted, for one line or for several together, and can untick what you don't want. "Synchronize" stays off until every ticked line has been compared.
 - Only changes that were shown are made. If something else changes in the meantime, it is left alone and you are told to compare again.
+- New button "Test": reads every file inside the ticked archives and tells you if one is damaged. It changes nothing.
 - New lines are compared as soon as you add or change them.
 - Compression and the place inside the archive are now chosen for each line with "Edit…". "Compare the contents too" is in Settings.
 

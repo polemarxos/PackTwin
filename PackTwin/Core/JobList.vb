@@ -28,6 +28,8 @@ Public Class Job
     <JsonIgnore> Public Property Result As CompareResult
     <JsonIgnore> Public Property Plan As New PlanCount
     <JsonIgnore> Public Property LastReport As SyncReport
+    ''' <summary>Result of the last test that went well, or "". A failed one is an error of the line.</summary>
+    <JsonIgnore> Public Property Tested As String = ""
     ''' <summary>Files the user has unticked since the comparison.</summary>
     <JsonIgnore> Public Property Unticked As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
 
@@ -39,7 +41,7 @@ Public Class Job
 
     ''' <summary>Something about the line has changed, so what was found before no longer counts.</summary>
     Public Sub Reset()
-        Status = JobStatus.Fresh : Message = "" : Result = Nothing : Plan = New PlanCount : Unticked.Clear()
+        Status = JobStatus.Fresh : Message = "" : Result = Nothing : Plan = New PlanCount : Tested = "" : Unticked.Clear()
     End Sub
 
     ''' <summary>What is wrong with the two paths, or "".</summary>
@@ -146,7 +148,7 @@ Public Class JobRunner
     End Function
 
     Private Shared Sub Fail(j As Job, why As String)
-        j.Status = JobStatus.Failed : j.Message = why : j.Result = Nothing : j.Plan = New PlanCount
+        j.Status = JobStatus.Failed : j.Message = why : j.Tested = "" : j.Result = Nothing : j.Plan = New PlanCount
     End Sub
 
     ''' <summary>Counts what is ticked in a compared line and writes its status. Needed again when a file is ticked or unticked.</summary>
@@ -224,6 +226,7 @@ Public Class JobRunner
             Dim tell = Sub(p As ProgressInfo) report(New ProgressInfo With {.Text = Title(at, todo) & p.Text,
                 .Percent = 100 * (before + expected(at) * Math.Max(0, p.Percent) / 100) / whole, .SecondsLeft = If(p.SecondsLeft < 0, -1, p.SecondsLeft + later)})
             Dim rep As SyncReport = Nothing
+            j.Tested = "" ' was about the file before this
             If Guarded(j, Sub()
                               ' Looks again: an earlier line, or the user, may have changed the same folder or archive meanwhile.
                               Look(j, ct, tell)
@@ -250,6 +253,22 @@ Public Class JobRunner
                 j.Result = Nothing : j.Plan = New PlanCount
             End If
             done += expected(n)
+            changed(j)
+        Next
+    End Sub
+
+    ''' <summary>Tests the archives themselves. What was compared stays as it is, unless an archive turns out to be damaged.</summary>
+    Public Sub Test(jobs As IReadOnlyList(Of Job), ct As CancellationToken, report As Action(Of ProgressInfo), changed As Action(Of Job))
+        Dim sizes = jobs.Select(Function(j) CDbl(Math.Max(1, If(File.Exists(j.Archive), New FileInfo(j.Archive).Length, 1)))).ToList(), whole = sizes.Sum(), done = 0.0
+        For n = 0 To jobs.Count - 1
+            ct.ThrowIfCancellationRequested()
+            Dim j = jobs(n), at = n, before = done, files = 0
+            j.Tested = ""
+            If Guarded(j, Sub() files = _engine.TestArchive(j.Archive, PasswordOf(j), ct, Sub(p) report(New ProgressInfo With {.Text = Title(at, jobs) & p.Text,
+                    .Percent = 100 * (before + sizes(at) * Math.Max(0, p.Percent) / 100) / whole, .SecondsLeft = If(at = jobs.Count - 1, p.SecondsLeft, -1)}))) Then
+                j.Tested = T("Η δοκιμή πέτυχε, αρχεία: ", "Test passed, files: ") & files
+            End If
+            done += sizes(n)
             changed(j)
         Next
     End Sub

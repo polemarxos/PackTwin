@@ -7,6 +7,7 @@
 Portable Windows app (VB.NET, .NET 10) that compares a folder with a RAR, ZIP or 7z file and brings one side up to date with the other.
 
 - A list of folders with their archives, one or many, all done in one go.
+- Test: checks the finished archives for damage with one button.
 - Compare first: it always shows the files that will be added, updated or deleted, and only those are touched.
 - Folder → archive or archive → folder, with a tick for every file and an optional "delete what is not on the other side".
 - Compares size and date, and the checksum when only the date differs. A full check of the contents is optional.

@@ -477,6 +477,26 @@ Public Class Engine
         If File.Exists(old) Then problems.Add(T("Το παλιό ¤ έμεινε δίπλα στο νέο: ", "The old ¤ was left next to the new one: ") & Path.GetFileName(old))
     End Sub
 
+    ' ---------------------------------------------------------------- test
+
+    ''' <summary>Reads every file inside the archive and compares it with its checksum. Changes nothing. Returns how many files are in it.</summary>
+    Public Function TestArchive(file As String, password As String, ct As CancellationToken, report As Action(Of ProgressInfo)) As Integer
+        If Not IO.File.Exists(file) Then Throw New SyncException(T("Το αρχείο ¤ δεν υπάρχει ακόμα.", "The ¤ file does not exist yet."))
+        Dim kind = ArchiveTool.KindOf(file)
+        If Not kind.HasValue Then Throw New SyncException(T("Αυτό το αρχείο δεν είναι RAR, ZIP ή 7z.", "This file is not a RAR, ZIP or 7z."))
+        Lang.ArchiveName = ArchiveTool.KindName(kind)
+        Dim tool = _tools(kind.Value), arc = tool.List(file, password, ct)
+        If arc.AnyEncrypted AndAlso password = "" Then Throw New PasswordNeededException(False)
+        Dim key = "test" & kind.Value.ToString()
+        Dim meter As New JobMeter({New Stage(key, arc.Entries.Sum(Function(e) e.Size))}, _book, report)
+        meter.Begin(key, T("Δοκιμάζω το ¤…", "Testing the ¤…"))
+        Dim r = tool.Test(file, "", If(arc.AnyEncrypted, password, ""), ct, Sub(p) meter.Advance(p))
+        If r.BadPassword Then Throw New PasswordNeededException(True)
+        If r.Failed OrElse r.Code <> 0 Then Throw New SyncException(T("Το ¤ ΔΕΝ πέρασε τη δοκιμή", "The ¤ FAILED the test") & tool.Explain(r))
+        meter.Finish()
+        Return arc.Entries.Where(Function(e) Not e.IsDir).Count()
+    End Function
+
     ' ---------------------------------------------------------------- everything again
 
     ''' <summary>Unpacks the whole archive and packs it again with another level. The old one is replaced only if the new one holds the same files.</summary>

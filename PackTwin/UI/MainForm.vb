@@ -17,7 +17,7 @@ Public Class MainForm
     Private ReadOnly _jobs As New SmoothGrid, _files As New SmoothGrid
     Private ReadOnly _split As New SplitContainer With {.Dock = DockStyle.Fill, .Orientation = Orientation.Horizontal, .Margin = New Padding(0, 4, 0, 6), .SplitterWidth = 8}
     Private ReadOnly _add As Button, _many As Button, _edit As Button, _remove As Button, _again As Button, _settings As Button
-    Private ReadOnly _compare As Button, _sync As Button, _stop As Button, _all As Button, _none As Button
+    Private ReadOnly _compare As Button, _sync As Button, _test As Button, _stop As Button, _all As Button, _none As Button
     Private ReadOnly _chips As New List(Of RadioButton)
     Private ReadOnly _title As New Label With {.AutoSize = True, .Font = New Font("Segoe UI Semibold", 11.25F), .Margin = New Padding(0, 6, 0, 2), .UseMnemonic = False}
     Private ReadOnly _status As New Label With {.Dock = DockStyle.Fill, .TextAlign = ContentAlignment.MiddleLeft, .AutoEllipsis = True, .UseMnemonic = False}
@@ -82,7 +82,7 @@ Public Class MainForm
             AddHandler c.CheckedChanged, Sub(o, e) If DirectCast(o, RadioButton).Checked Then ShowFiles()
         Next
         Dim ticks As New FlowLayoutPanel With {.AutoSize = True, .WrapContents = False, .Margin = New Padding(0)}
-        _all = Theme.MakeButton(T("Τσεκάρισμα όλων", "Tick all")) : _none = Theme.MakeButton(T("Κανένα", "None"))
+        _all = Theme.MakeButton(T("Όλα", "Tick all")) : _none = Theme.MakeButton(T("Κανένα", "None"))
         ticks.Controls.Add(_all) : ticks.Controls.Add(_none)
         fr.Controls.Add(chips, 0, 0) : fr.Controls.Add(ticks, 1, 0)
         low.Controls.Add(fr, 0, 1)
@@ -94,13 +94,16 @@ Public Class MainForm
         root.Controls.Add(_bar, 0, 2)
 
         ' --- bottom
-        Dim foot As New TableLayoutPanel With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 4, .Margin = New Padding(0)}
+        Dim foot As New TableLayoutPanel With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 5, .Margin = New Padding(0)}
         foot.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
-        For i = 1 To 3 : foot.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize)) : Next
+        For i = 1 To 4 : foot.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize)) : Next
         _stop = Theme.MakeButton(T("Διακοπή", "Stop")) : _stop.Visible = False
         _compare = Theme.MakeButton(T("1. Σύγκριση", "1. Compare"), True) : _compare.Padding = New Padding(16, 6, 16, 6)
         _sync = Theme.MakeButton(T("2. Συγχρονισμός", "2. Synchronize"), True) : _sync.Padding = New Padding(16, 6, 16, 6)
-        foot.Controls.Add(_status, 0, 0) : foot.Controls.Add(_stop, 1, 0) : foot.Controls.Add(_compare, 2, 0) : foot.Controls.Add(_sync, 3, 0)
+        _test = Theme.MakeButton(T("3. Δοκιμή", "3. Test"), True) : _test.Padding = New Padding(16, 6, 16, 6)
+        Dim tip As New ToolTip()
+        tip.SetToolTip(_test, T("Διαβάζει όλα τα αρχεία μέσα στα τσεκαρισμένα συμπιεσμένα και ελέγχει ότι δεν είναι χαλασμένα. Δεν αλλάζει τίποτα.", "Reads every file inside the ticked archives and checks that they are not damaged. Changes nothing."))
+        foot.Controls.Add(_status, 0, 0) : foot.Controls.Add(_stop, 1, 0) : foot.Controls.Add(_compare, 2, 0) : foot.Controls.Add(_sync, 3, 0) : foot.Controls.Add(_test, 4, 0)
         root.Controls.Add(foot, 0, 3)
         Controls.Add(root)
         ResumeLayout(True)
@@ -131,6 +134,7 @@ Public Class MainForm
         AddHandler _settings.Click, AddressOf OpenSettings
         AddHandler _compare.Click, Async Sub() Await CompareJobs(Ticked())
         AddHandler _sync.Click, Async Sub() Await SyncAll(True)
+        AddHandler _test.Click, Async Sub() Await TestJobs()
         AddHandler _stop.Click, Sub()
                                     _cts?.Cancel()
                                     _stop.Enabled = False
@@ -178,7 +182,9 @@ Public Class MainForm
                                                   Case 2 : e.Value = If(j.ToArchive, "→", "←")
                                                   Case 3 : e.Value = If(j.Archive = "", T("(διάλεξε αρχείο)", "(choose an archive)"), Shown(j.Archive))
                                                   Case 4 : e.Value = j.DeleteExtra
-                                                  Case 5 : e.Value = If(j.Status = JobStatus.Fresh, T("Θέλει σύγκριση", "Needs comparing"), j.Message)
+                                                  Case 5
+                                                      e.Value = If(j.Status = JobStatus.Fresh, T("Θέλει σύγκριση", "Needs comparing"), j.Message)
+                                                      If j.Tested <> "" Then e.Value = CStr(e.Value) & "  ·  " & j.Tested
                                               End Select
                                           End Sub
         AddHandler _jobs.CellFormatting, Sub(o, e)
@@ -199,7 +205,7 @@ Public Class MainForm
                                                     Dim j = _s.Jobs(e.RowIndex)
                                                     If e.ColumnIndex = 1 Then e.ToolTipText = j.Folder
                                                     If e.ColumnIndex = 3 Then e.ToolTipText = j.Archive
-                                                    If e.ColumnIndex = 5 Then e.ToolTipText = j.Message
+                                                    If e.ColumnIndex = 5 Then e.ToolTipText = String.Join(vbCrLf, {j.Message, j.Tested}.Where(Function(x) x <> ""))
                                                 End Sub
         AddHandler _jobs.CellClick, Async Sub(o, e)
                                         If e.RowIndex < 0 OrElse e.RowIndex >= _s.Jobs.Count OrElse _cts IsNot Nothing Then Return
@@ -382,7 +388,7 @@ Public Class MainForm
         If _chips.Count < 6 OrElse _noFiles Is Nothing Then Return
         Dim lines = Selected(), ready = lines.Where(Function(j) j.Result IsNot Nothing).ToList()
         Dim every = ready.SelectMany(Function(j) j.Result.Items.Select(Function(i) (Job:=j, Item:=i))).ToList()
-        Dim names = {T("Όλες οι αλλαγές", "All changes"), T("Προσθήκες", "Added"), T("Ενημερώσεις", "Updated"), T("Διαγραφές", "Deleted"), T("Μένουν ως έχουν", "Left as they are"), T("Ίδια", "Same")}
+        Dim names = {T("Όλες οι αλλαγές", "All changes"), T("Προσθήκες", "Added"), T("Ενημερώσεις", "Updated"), T("Διαγραφές", "Deleted"), T("Μένουν", "Left as they are"), T("Ίδια", "Same")}
         For n = 0 To 5
             Dim k = n
             _chips(n).Text = names(n) & If(ready.Count = 0, "", "  " & every.Where(Function(x) Matches(x.Job, x.Item, k)).Count())
@@ -427,7 +433,7 @@ Public Class MainForm
         _again.Enabled = free AndAlso sel.Count = 1 AndAlso sel(0).Result IsNot Nothing AndAlso sel(0).Result.Archive.Exists AndAlso sel(0).Result.Archive.ReadOnlyReason = "" AndAlso sel(0).Result.Archive.Entries.Any(Function(e) Not e.IsDir)
         _all.Enabled = free AndAlso _shown.Any(Function(x) x.Item.ActionFor(x.Job.Dir, x.Job.DeleteExtra) <> Act.None) : _none.Enabled = _all.Enabled
         Dim fresh = on1.Any(Function(j) j.Status = JobStatus.Fresh), todo = on1.Where(Function(j) j.Status = JobStatus.Todo).ToList()
-        _compare.Enabled = free AndAlso on1.Count > 0
+        _compare.Enabled = free AndAlso on1.Count > 0 : _test.Enabled = free AndAlso on1.Any(Function(j) j.Archive <> "")
         _sync.Enabled = free AndAlso todo.Count > 0 AndAlso Not fresh ' never before every ticked line has been compared
         If Not free Then Return
         Dim sum = PlanCount.Sum(todo.Select(Function(j) j.Plan))
@@ -503,7 +509,7 @@ Public Class MainForm
                                                     ShowProgress()
                                                 End Sub)
         _last = Nothing : _start = Environment.TickCount64 : _clock.Start()
-        _bar.Visible = True : _bar.Percent = -1 : _stop.Visible = True : _stop.Enabled = True : _compare.Visible = False : _sync.Visible = False
+        _bar.Visible = True : _bar.Percent = -1 : _stop.Visible = True : _stop.Enabled = True : _compare.Visible = False : _sync.Visible = False : _test.Visible = False
         Buttons()
         Try
             Await Task.Run(Sub() work(_cts.Token, Sub(p)
@@ -519,7 +525,7 @@ Public Class MainForm
         Finally
             _cts.Dispose() : _cts = Nothing
             _clock.Stop()
-            _bar.Visible = False : _stop.Visible = False : _compare.Visible = True : _sync.Visible = True
+            _bar.Visible = False : _stop.Visible = False : _compare.Visible = True : _sync.Visible = True : _test.Visible = True
             _s.Save()
             Fill()
             If note <> "" Then _status.Text = note
@@ -545,6 +551,16 @@ Public Class MainForm
 
     Private Async Function CompareJobs(jobs As IReadOnlyList(Of Job)) As Task(Of Boolean)
         If _cts IsNot Nothing OrElse jobs.Count = 0 Then Return False
+        Dim ok = Await RunWithTools(jobs, Sub(ct, p) _runner.Compare(jobs, ct, p, AddressOf Repaint))
+        If ok Then
+            _chips(0).Checked = True
+            SelectJobs(jobs)
+        End If
+        Return ok
+    End Function
+
+    ''' <summary>Gets the programs these archives need first, if they are not there yet.</summary>
+    Private Async Function RunWithTools(jobs As IReadOnlyList(Of Job), work As Action(Of CancellationToken, Action(Of ProgressInfo))) As Task(Of Boolean)
         Dim kinds = jobs.Select(Function(j) ArchiveTool.KindByName(j.Archive)).Where(Function(k) k.HasValue).Select(Function(k) k.Value).Distinct().ToList()
         ' A file with another ending can still be any of the three.
         For Each j In jobs.Where(Function(x) File.Exists(x.Archive))
@@ -555,16 +571,21 @@ Public Class MainForm
             End Try
         Next
         If kinds.Contains(ArchiveKind.Rar) AndAlso Not RarAllowed(ArchiveKind.Rar) Then Return False
-        Dim ok = Await Run(Sub(ct, p)
+        Return Await Run(Sub(ct, p)
                                If kinds.Any(Function(k) k <> ArchiveKind.Rar) Then _store.GetSeven(ct, p)
                                If kinds.Contains(ArchiveKind.Rar) AndAlso RarPath() = "" Then _store.GetRar(ct, p)
-                               _runner.Compare(jobs, ct, p, AddressOf Repaint)
+                               work(ct, p)
                            End Sub)
-        If ok Then
-            _chips(0).Checked = True
-            SelectJobs(jobs)
-        End If
-        Return ok
+    End Function
+
+    ''' <summary>Tests the archives of the ticked lines. Lines whose archive has not been made yet are left out.</summary>
+    Private Async Function TestJobs() As Task
+        If _cts IsNot Nothing Then Return
+        Dim jobs = Ticked().Where(Function(j) File.Exists(j.Archive)).ToList()
+        If jobs.Count = 0 Then _status.Text = T("Δεν υπάρχει ακόμα συμπιεσμένο αρχείο για δοκιμή.", "There is no archive to test yet.") : Return
+        If Not Await RunWithTools(jobs, Sub(ct, p) _runner.Test(jobs, ct, p, AddressOf Repaint)) Then Return
+        Dim bad = jobs.Where(Function(j) j.Tested = "").Count()
+        _status.Text = If(bad = 0, T("Η δοκιμή πέτυχε. Αρχεία που δοκιμάστηκαν: ", "Test passed. Archives tested: ") & jobs.Count, T("Δεν πέρασαν τη δοκιμή: ", "Did not pass the test: ") & bad & T(" από ", " of ") & jobs.Count)
     End Function
 
     Private Async Function SyncAll(confirm As Boolean) As Task
@@ -717,6 +738,8 @@ Public Class MainForm
                 check(kind & " shows one added, one updated, one deleted", _shown.Count = 3 AndAlso j.Plan.Adds = 1 AndAlso j.Plan.Replaces = 1 AndAlso j.Plan.Deletes = 1)
                 Await SyncAll(False)
                 check(kind & " add, update, delete", j.LastReport.Added = 1 AndAlso j.LastReport.Replaced = 1 AndAlso j.LastReport.Deleted = 1 AndAlso j.Status = JobStatus.Done)
+                Await TestJobs()
+                check(kind & " test after synchronizing", j.Status = JobStatus.Done AndAlso j.Tested <> "")
                 check(kind & " old archive went to the Recycle Bin", Directory.GetFiles(root).Length = 1)
                 Await CompareJobs({j})
                 Await Run(Sub(ct, p) _runner.Recompress(j, 5, ct, p))
@@ -755,6 +778,8 @@ Public Class MainForm
             Shot(Me, "window-one")
             Await SyncAll(False)
             check("several lines done: " & String.Join(" | ", _s.Jobs.Select(Function(x) x.Status.ToString() & " " & x.Message)), _s.Jobs(0).Status = JobStatus.Done AndAlso _s.Jobs(1).Status = JobStatus.Done AndAlso _s.Jobs(2).Status = JobStatus.Failed)
+            Await TestJobs()
+            check("test: two good, one damaged", _s.Jobs(0).Tested <> "" AndAlso _s.Jobs(1).Tested <> "" AndAlso _s.Jobs(2).Tested = "")
             Shot(Me, "window-done")
             Using d As New SettingsDialog(_s, WinRar.Find(""))
                 d.Show(Me) : Shot(d, "settings")
