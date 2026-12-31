@@ -184,7 +184,7 @@ Public Class MainForm
                                                   Case 4 : e.Value = j.DeleteExtra
                                                   Case 5
                                                       e.Value = If(j.Status = JobStatus.Fresh, T("Θέλει σύγκριση", "Needs comparing"), j.Message)
-                                                      If j.Tested <> "" Then e.Value = CStr(e.Value) & "  ·  " & j.Tested
+                                                      If j.Tested <> "" Then e.Value = j.Tested & "  ·  " & CStr(e.Value)
                                               End Select
                                           End Sub
         AddHandler _jobs.CellFormatting, Sub(o, e)

@@ -340,7 +340,7 @@ Public MustInherit Class SyncTests
         run.Sync(jobs, CancellationToken.None, Sub(p) Return, Sub(x) Return)
         Dim good = File.ReadAllBytes(_a)
         test()
-        Assert.Equal(JobStatus.Done, jobs(0).Status) : Assert.EndsWith(" 2", jobs(0).Tested)
+        Assert.Equal(JobStatus.Done, jobs(0).Status) : Assert.EndsWith("(2)", jobs(0).Tested)
         Assert.Equal(good, File.ReadAllBytes(_a))
         good(100000) = CByte(good(100000) Xor 255) : File.WriteAllBytes(_a, good)
         test()

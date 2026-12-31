@@ -266,7 +266,7 @@ Public Class JobRunner
             j.Tested = ""
             If Guarded(j, Sub() files = _engine.TestArchive(j.Archive, PasswordOf(j), ct, Sub(p) report(New ProgressInfo With {.Text = Title(at, jobs) & p.Text,
                     .Percent = 100 * (before + sizes(at) * Math.Max(0, p.Percent) / 100) / whole, .SecondsLeft = If(at = jobs.Count - 1, p.SecondsLeft, -1)}))) Then
-                j.Tested = T("Η δοκιμή πέτυχε, αρχεία: ", "Test passed, files: ") & files
+                j.Tested = T("Δοκιμή εντάξει", "Test OK") & " (" & files & ")"
             End If
             done += sizes(n)
             changed(j)
