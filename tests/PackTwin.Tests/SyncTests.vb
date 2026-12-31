@@ -255,6 +255,41 @@ Public MustInherit Class SyncTests
         _e.Recompress(Cmp().Archive, 5, "", CancellationToken.None, Sub(p) Return) : AllSame()
     End Sub
 
+    <Fact> Public Sub NoCopyIsMade_AndTheOriginalIsNotTouchedUntilTheEnd()
+        Put("a.txt", "1") : Put("b.txt", "2") : Go(Direction.FolderToRar, False)
+        Dim before = File.ReadAllBytes(_a), stamp = File.GetLastWriteTimeUtc(_a), texts As New List(Of String)
+        File.Delete(Path.Combine(_f, "b.txt")) : Put("a.txt", "11", 5) : Put("c.txt", "3")
+        Dim same = True
+        _e.Sync(Cmp(), Direction.FolderToRar, True, "", True, CancellationToken.None,
+                Sub(p)
+                    texts.Add(p.Text)
+                    If File.GetLastWriteTimeUtc(_a) <> stamp Then same = False
+                    Try
+                        Using fs As New FileStream(_a, FileMode.Open, FileAccess.Read, FileShare.ReadWrite Or FileShare.Delete), ms As New MemoryStream()
+                            fs.CopyTo(ms)
+                            If Not ms.ToArray().SequenceEqual(before) Then same = False
+                        End Using
+                    Catch ex As IOException ' the program has it open just now; the next report looks again
+                    End Try
+                End Sub, 5)
+        Assert.True(same) : AllSame()
+        Assert.DoesNotContain(texts, Function(x) x.Contains("αντίγραφο"))
+        Assert.Empty(Directory.GetFiles(_root, "__rar_*"))
+    End Sub
+
+    <Fact> Public Sub ReadOnlyArchive_IsCopiedInstead()
+        Put("a.txt", "1") : Go(Direction.FolderToRar, False)
+        File.SetAttributes(_a, FileAttributes.ReadOnly)
+        Try
+            Dim texts As New List(Of String)
+            Put("b.txt", "2")
+            _e.Sync(Cmp(), Direction.FolderToRar, False, "", True, CancellationToken.None, Sub(p) texts.Add(p.Text))
+            Assert.Contains(texts, Function(x) x.Contains("αντίγραφο")) : AllSame()
+        Finally
+            For Each f In Directory.GetFiles(_root) : File.SetAttributes(f, FileAttributes.Normal) : Next
+        End Try
+    End Sub
+
     <Fact> Public Sub LevelIsKept()
         File.WriteAllLines(Path.Combine(_f, "big.txt"), Enumerable.Range(1, 60000).Select(Function(i) i.ToString()))
         For Each wanted In {0, 1, 5}

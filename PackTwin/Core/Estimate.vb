@@ -5,8 +5,11 @@ Public Class Stage
     Public ReadOnly Key As String
     Public ReadOnly Bytes As Long
     Public Seconds As Double
-    Public Sub New(key As String, bytes As Long)
+    ''' <summary>What the archive already holds and is only carried over to the new file.</summary>
+    Public ReadOnly Carried As Long
+    Public Sub New(key As String, bytes As Long, Optional carried As Long = 0)
         Me.Key = key
+        Me.Carried = carried
         Me.Bytes = bytes
     End Sub
 End Class
@@ -51,8 +54,16 @@ Public Class SpeedBook
             Dim known As Double
             If Speeds.TryGetValue(s.Key, known) AndAlso known > 1000 Then v = known
         End SyncLock
-        Return 0.15 + s.Bytes / v
+        Return 0.15 + s.Bytes / v + If(s.Carried > 0, Guess(New Stage("copy", s.Carried)) - 0.15, 0)
     End Function
+
+    Public Sub Learn(s As Stage, seconds As Double)
+        If s.Carried > 10 * s.Bytes Then
+            Learn("copy", s.Carried, seconds)
+        ElseIf s.Carried <= 3 * s.Bytes Then
+            Learn(s.Key, s.Bytes, Math.Max(seconds * 0.3, seconds - If(s.Carried > 0, Guess(New Stage("copy", s.Carried)), 0)))
+        End If
+    End Sub
 
     Public Sub Learn(key As String, bytes As Long, seconds As Double)
         If bytes < 4 * 1048576 OrElse seconds < 0.3 Then Return ' too small to say anything
@@ -112,7 +123,7 @@ Public Class JobMeter
         If _at < 0 OrElse Not _clock.IsRunning Then Return
         _clock.Stop()
         Dim s = _stages(_at)
-        _book.Learn(s.Key, s.Bytes, _clock.Elapsed.TotalSeconds)
+        _book.Learn(s, _clock.Elapsed.TotalSeconds)
         _doneSeconds += _clock.Elapsed.TotalSeconds
     End Sub
 End Class

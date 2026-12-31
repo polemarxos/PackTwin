@@ -238,9 +238,17 @@ Public Class Engine
 
     Private Shared Sub TryDelete(file As String)
         Try
-            If IO.File.Exists(file) Then IO.File.SetAttributes(file, FileAttributes.Normal) : IO.File.Delete(file)
+            If Not IO.File.Exists(file) Then Return
+            If (IO.File.GetAttributes(file) And FileAttributes.ReadOnly) <> 0 Then IO.File.SetAttributes(file, FileAttributes.Normal)
+            IO.File.Delete(file)
         Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
         End Try
+    End Sub
+
+    ''' <summary>Removes what this job left next to the archive, also after Stop: PackTwin's own files and those of 7-Zip and Rar.exe.</summary>
+    Private Shared Sub Sweep(home As String, work As String, since As Date)
+        For Each f In Directory.GetFiles(home, Path.GetFileNameWithoutExtension(work) & "*") : TryDelete(f) : Next
+        For Each f In Directory.GetFiles(home, "__rar_*").Where(Function(x) File.GetCreationTimeUtc(x) >= since) : TryDelete(f) : Next
     End Sub
 
     Friend Shared Sub NeedSpace(folder As String, bytes As Long)
@@ -301,10 +309,10 @@ Public Class Engine
     End Function
 
     ''' <param name="putBytes">-1 when nothing is added.</param>
-    Private Shared Function StagesOf(arc As ArchiveInfo, level As Integer, putBytes As Long, deletes As Boolean, testAfter As Boolean) As List(Of Stage)
+    Private Shared Function StagesOf(arc As ArchiveInfo, level As Integer, putBytes As Long, deletes As Boolean, testAfter As Boolean, copies As Boolean) As List(Of Stage)
         Dim list As New List(Of Stage), size = If(arc.Exists, New FileInfo(arc.FilePath).Length, 0L)
-        If arc.Exists Then list.Add(New Stage("copy", size))
-        If putBytes >= 0 Then list.Add(New Stage(arc.Kind.ToString() & level, putBytes))
+        If arc.Exists AndAlso copies Then list.Add(New Stage("copy", size))
+        If putBytes >= 0 Then list.Add(New Stage(arc.Kind.ToString() & level, putBytes, size))
         If deletes Then list.Add(New Stage("delete", size))
         If testAfter Then list.Add(New Stage("test" & arc.Kind.ToString(), arc.Entries.Sum(Function(e) e.Size) + Math.Max(0, putBytes)))
         list.Add(New Stage("check", 0))
@@ -322,7 +330,7 @@ Public Class Engine
         Dim puts = plan.Where(Function(p) p.What <> Act.Delete).Select(Function(p) p.Item).ToList()
         If dir = Direction.FolderToRar Then
             stages = StagesOf(res.Archive, PackingOf(res.Archive, res.Folder, res.Items, level).Level, If(puts.Count > 0, puts.Sum(Function(i) i.InFolder.Size), -1),
-                              plan.Any(Function(p) p.What = Act.Delete), testAfter)
+                              plan.Any(Function(p) p.What = Act.Delete), testAfter, Not HardLink.Likely(res.Archive.FilePath))
         Else
             stages = {New Stage("unpack" & res.Archive.Kind.ToString(), UnpackBytes(res.Archive, puts.Where(Function(i) Not i.IsDir).ToList()))}.ToList()
         End If
@@ -370,13 +378,17 @@ Public Class Engine
             Throw New SyncException(T("Έτσι θα άδειαζε όλο το ¤. Δεν πείραξα τίποτα.",
                                       "This would empty the whole ¤. Nothing was touched."))
         End If
-        NeedSpace(home, If(arc.Exists, New FileInfo(arc.FilePath).Length, 0L) + puts.Sum(Function(i) i.InFolder.Size))
 
         Dim how = PackingOf(arc, res.Folder, res.Items, level)
-        Dim meter As New JobMeter(StagesOf(arc, how.Level, If(puts.Count > 0, puts.Sum(Function(i) i.InFolder.Size), -1), dels.Count > 0, testAfter), _book, report)
+        Dim since = Date.UtcNow
         Try
             CheckPassword(tool, arc, password, ct)
-            If arc.Exists Then
+            Dim linked = arc.Exists AndAlso HardLink.Create(work, arc.FilePath)
+            Dim putBytes = puts.Sum(Function(i) i.InFolder.Size), size = If(arc.Exists, New FileInfo(arc.FilePath).Length, 0L)
+            ' Each program writes a whole new file before it lets go of the one it had.
+            NeedSpace(home, putBytes + size * If(linked AndAlso (puts.Count = 0 OrElse dels.Count = 0), 1, 2))
+            Dim meter As New JobMeter(StagesOf(arc, how.Level, If(puts.Count > 0, putBytes, -1), dels.Count > 0, testAfter, Not linked), _book, report)
+            If arc.Exists AndAlso Not linked Then
                 meter.Begin("copy", T("Ετοιμάζω αντίγραφο του αρχείου ¤…", "Making a copy of the ¤ file…"))
                 CopyFile(arc.FilePath, work, ct, Sub(p) meter.Advance(p))
             End If
@@ -390,8 +402,9 @@ Public Class Engine
                 Dim r = tool.Delete(work, dels.Select(Function(d) d.InRar.Rel).ToList(), password, ct, Sub(p) meter.Advance(p))
                 If r.Failed Then Throw New SyncException(T("Το πρόγραμμα συμπίεσης σταμάτησε στη διαγραφή. Το ¤ σου δεν άλλαξε", "The compression program stopped while deleting. Your ¤ was not changed") & tool.Explain(r))
             End If
+            ' The note is written into the file itself, so never while it can still be the original under its second name.
             ' Only a level that is certain is written down, not a guess about somebody else's ZIP.
-            If arc.Kind = ArchiveKind.Zip AndAlso puts.Count > 0 AndAlso (how.Known OrElse Not arc.Exists) AndAlso File.Exists(work) Then ZipNote.Write(work, ZipNote.Read(work), how.Level)
+            If arc.Kind = ArchiveKind.Zip AndAlso puts.Count > 0 AndAlso (how.Known OrElse Not arc.Exists) AndAlso File.Exists(work) AndAlso ArchiveTool.StampOf(work) <> arc.Stamp Then ZipNote.Write(work, ZipNote.Read(work), how.Level)
             If Not File.Exists(work) Then Throw New SyncException(T("Δεν μπόρεσα να διαβάσω κανένα από τα αρχεία. Το ¤ δεν άλλαξε.", "None of the files could be read. The ¤ was not changed."))
             If testAfter Then
                 meter.Begin("test" & arc.Kind.ToString(), T("Δοκιμάζω το νέο ¤…", "Testing the new ¤…"))
@@ -436,7 +449,7 @@ Public Class Engine
             ct.ThrowIfCancellationRequested()
             SwapIn(arc, work, rep.Problems)
         Finally
-            For Each f In Directory.GetFiles(home, Path.GetFileNameWithoutExtension(work) & "*") : TryDelete(f) : Next ' 7-Zip can leave its own .tmp
+            Sweep(home, work, since)
         End Try
     End Sub
 
@@ -489,6 +502,7 @@ Public Class Engine
         Dim stage = Path.Combine(home, Paths.TempMark & id & "-files")
         Dim files = arc.Entries.Where(Function(e) Not e.IsDir).ToList(), bytes = files.Sum(Function(e) e.Size)
         If files.Count = 0 Then Throw New SyncException(T("Το ¤ δεν έχει αρχεία μέσα.", "There are no files in the ¤."))
+        Dim since = Date.UtcNow
         NeedSpace(home, bytes + oldSize)
         Dim how = PackingOf(arc, "", New List(Of CompareItem), level)
         how.Solid = arc.IsSolid : how.Recovery = arc.HasRecovery : how.CommentFrom = arc.FilePath
@@ -533,7 +547,7 @@ Public Class Engine
             SwapIn(arc, work, problems)
             Return (oldSize, newSize, problems)
         Finally
-            For Each f In Directory.GetFiles(home, Path.GetFileNameWithoutExtension(work) & "*") : TryDelete(f) : Next
+            Sweep(home, work, since)
             RemoveFolder(stage, problems)
         End Try
     End Function

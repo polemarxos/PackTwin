@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.1
+
+- Faster with big archives: the copy at the start is gone on normal Windows (NTFS) drives, and less free space is needed. Your archive still stays untouched until the new one is ready and tested. USB sticks with FAT or exFAT and some network drives still need the copy.
+- After "Stop", no temporary file of WinRAR is left behind.
+
 ## 1.0.0
 
 - First version: compares a folder with a RAR, ZIP or 7z file and brings one side up to date with the other, in either direction.

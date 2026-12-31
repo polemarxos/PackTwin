@@ -8,7 +8,7 @@ Portable Windows app (VB.NET, .NET 10) that compares a folder with a RAR, ZIP or
 
 - Folder → archive or archive → folder, with a tick for every file and an optional "delete what is not on the other side".
 - Compares size and date, and the checksum when only the date differs. A full check of the contents is optional.
-- Works on a copy: your archive or files change only after the new version is ready and checked. What is replaced goes to the Recycle Bin.
+- Safe: your archive or files change only after the new version is ready and checked. What is replaced goes to the Recycle Bin.
 - Keeps the compression of the archive when the archive says what it is, or uses the one you choose.
 - One progress bar for the whole job, with the time left. It learns the speed of the computer.
 - Password-protected archives. Archives in parts and locked RARs can only be copied to the folder.
