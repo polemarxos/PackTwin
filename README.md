@@ -2,6 +2,8 @@
 
 # PackTwin
 
+**Beta:** still being tested. Try it on copies of your files first.
+
 Portable Windows app (VB.NET, .NET 10) that compares a folder with a RAR, ZIP or 7z file and brings one side up to date with the other.
 
 - Folder → archive or archive → folder, with a tick for every file and an optional "delete what is not on the other side".
