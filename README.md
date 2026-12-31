@@ -11,6 +11,7 @@ Portable Windows app (VB.NET, .NET 10) that compares a folder with a RAR, ZIP or
 - Safe: your archive or files change only after the new version is ready and checked. What is replaced goes to the Recycle Bin.
 - Keeps the compression of the archive when the archive says what it is, or uses the one you choose.
 - One progress bar for the whole job, with the time left. It learns the speed of the computer.
+- A list for many archives: compare and synchronize them all in one go.
 - Password-protected archives. Archives in parts and locked RARs can only be copied to the folder.
 - Greek and English.
 - Compresses the whole archive again with another level, if you ask for it. In a ZIP the level is written in its comment.

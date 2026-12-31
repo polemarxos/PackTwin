@@ -1,7 +1,8 @@
 # Changelog
 
-## 1.0.1
+## 1.1.0
 
+- New: a list of archives. Add as many folders with their archives as you like, compare them all and synchronize them all in one go. Each line has its own direction, and one that fails doesn't stop the rest.
 - Faster with big archives: the copy at the start is gone on normal Windows (NTFS) drives, and less free space is needed. Your archive still stays untouched until the new one is ready and tested. USB sticks with FAT or exFAT and some network drives still need the copy.
 - After "Stop", no temporary file of WinRAR is left behind.
 

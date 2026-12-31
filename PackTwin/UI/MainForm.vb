@@ -19,7 +19,7 @@ Public Class MainForm
     Private ReadOnly _level As New ComboBox With {.DropDownStyle = ComboBoxStyle.DropDownList, .Width = 230, .Margin = New Padding(6, 2, 0, 2)}
     Private ReadOnly _toRar As RadioButton, _toFolder As RadioButton
     Private ReadOnly _delete As CheckBox, _deep As CheckBox
-    Private ReadOnly _compare As Button, _sync As Button, _again As Button, _cancel As Button, _settings As Button, _all As Button, _none As Button
+    Private ReadOnly _compare As Button, _sync As Button, _again As Button, _cancel As Button, _settings As Button, _list As Button, _all As Button, _none As Button
     Private ReadOnly _filters As New List(Of RadioButton)
     Private ReadOnly _grid As New SmoothGrid
     Private ReadOnly _status As New Label With {.Dock = DockStyle.Fill, .TextAlign = ContentAlignment.MiddleLeft, .AutoEllipsis = True, .UseMnemonic = False}
@@ -36,7 +36,7 @@ Public Class MainForm
         AutoScaleDimensions = New SizeF(96, 96) : AutoScaleMode = AutoScaleMode.Dpi
         Font = New Font("Segoe UI", 9.75F)
         Text = "PackTwin" : BackColor = Theme.Back : ForeColor = Theme.Ink
-        ClientSize = New Size(1080, 700) : MinimumSize = New Size(900, 560) : StartPosition = FormStartPosition.CenterScreen
+        ClientSize = New Size(1080, 700) : MinimumSize = New Size(980, 560) : StartPosition = FormStartPosition.CenterScreen
         Using st = GetType(MainForm).Assembly.GetManifestResourceStream("app.ico") : Icon = New Icon(st) : End Using
         AllowDrop = True
 
@@ -65,11 +65,12 @@ Public Class MainForm
         dirs.Controls.Add(_toRar) : dirs.Controls.Add(_toFolder)
         Dim opts As New FlowLayoutPanel With {.AutoSize = True, .FlowDirection = FlowDirection.TopDown, .WrapContents = False, .Margin = New Padding(8, 0, 0, 0), .Anchor = AnchorStyles.Left}
         _delete = New CheckBox With {.AutoSize = True, .Margin = New Padding(3, 1, 3, 1), .UseMnemonic = False}
-        _deep = New CheckBox With {.AutoSize = True, .Margin = New Padding(3, 1, 3, 1), .Text = T("Σύγκριση και των περιεχομένων, όχι μόνο μεγέθους και ημερομηνίας (πιο αργό)", "Compare the contents too, not only size and date (slower)"), .Checked = s.CheckContents}
+        _deep = New CheckBox With {.AutoSize = True, .Margin = New Padding(3, 1, 3, 1), .Text = T("Σύγκριση και των περιεχομένων (πιο αργό)", "Compare the contents too (slower)"), .Checked = s.CheckContents}
         opts.Controls.Add(_delete) : opts.Controls.Add(_deep)
         Dim right As New FlowLayoutPanel With {.AutoSize = True, .WrapContents = False, .Margin = New Padding(0), .Anchor = AnchorStyles.Right}
         _settings = Theme.MakeButton(T("Ρυθμίσεις", "Settings")) : _compare = Theme.MakeButton(T("Σύγκριση", "Compare"), True)
-        right.Controls.Add(_settings) : right.Controls.Add(_compare)
+        _list = Theme.MakeButton(T("Λίστα…", "List…"))
+        right.Controls.Add(_list) : right.Controls.Add(_settings) : right.Controls.Add(_compare)
         row.Controls.Add(dirs, 0, 0) : row.Controls.Add(opts, 1, 0) : row.Controls.Add(right, 2, 0)
         root.Controls.Add(row, 0, 1)
         root.Controls.Add(_note, 0, 2)
@@ -143,6 +144,7 @@ Public Class MainForm
                                       _cancel.Enabled = False
                                   End Sub
         AddHandler _settings.Click, AddressOf OpenSettings
+        AddHandler _list.Click, AddressOf OpenList
         AddHandler _level.SelectionChangeCommitted, Sub()
                                                         If _res IsNot Nothing Then _s.Remember(_folder.Text, _rar.Text, Level)
                                                     End Sub
@@ -418,6 +420,31 @@ Public Class MainForm
         MyBase.OnDragDrop(e)
     End Sub
 
+    Private Async Sub OpenList(sender As Object, e As EventArgs)
+        Dim pick As Job
+        Using f = MakeList()
+            f.ShowDialog(Me)
+            pick = f.OpenJob
+        End Using
+        Retitle()
+        If pick Is Nothing Then
+            If _res IsNot Nothing Then Await CompareNow(_res.Prefix) ' the list may have changed what is shown here
+            Return
+        End If
+        _folder.Text = pick.Folder : _rar.Text = pick.Archive
+        _toRar.Checked = pick.ToArchive : _toFolder.Checked = Not pick.ToArchive
+        Await CompareNow(Nothing)
+        If _res IsNot Nothing Then _delete.Checked = pick.DeleteExtra
+    End Sub
+
+    Private Function MakeList() As ListForm
+        Return New ListForm(_s, _engine, Function(kinds, owner) Not kinds.Contains(ArchiveKind.Rar) OrElse RarAllowed(ArchiveKind.Rar),
+                            Sub(kinds, ct, p)
+                                If kinds.Any(Function(k) k <> ArchiveKind.Rar) Then _store.GetSeven(ct, p)
+                                If kinds.Contains(ArchiveKind.Rar) AndAlso RarPath() = "" Then _store.GetRar(ct, p)
+                            End Sub)
+    End Function
+
     Private Async Sub OpenSettings(sender As Object, e As EventArgs)
         Dim check = False
         Dim before = Lang.Greek
@@ -669,6 +696,30 @@ Public Class MainForm
                 rep = Await RunPlan(Direction.RarToFolder, True)
                 check(kind & " back to the folder", rep.Added = 1 AndAlso rep.Deleted = 1 AndAlso rep.Problems.Count = 0 AndAlso New FileInfo(report1).Length > 2000000)
             Next
+            ' The list: one folder with three archives, one of them damaged; the other two must still be done.
+            Dim base = Path.Combine(Path.GetTempPath(), "PackTwin-test")
+            If Directory.Exists(base) Then Directory.Delete(base, True)
+            _s.Jobs.Clear()
+            For Each title1 In {T("Φωτογραφίες", "Photos"), T("Μουσική", "Music"), T("Εργασίες", "Work")}
+                Directory.CreateDirectory(Path.Combine(base, title1))
+                For n = 1 To 3 : File.WriteAllText(Path.Combine(base, title1, title1 & " " & n & ".txt"), New String("x"c, n * 40000)) : Next
+            Next
+            File.WriteAllText(Path.Combine(base, T("Εργασίες", "Work") & ".7z"), "not an archive")
+            For Each d1 In Directory.GetDirectories(base) : _s.Jobs.Add(Job.FromFolder(d1)) : Next
+            _s.Jobs(2).Archive = Path.ChangeExtension(_s.Jobs(2).Archive, ".rar")
+            Using f = MakeList()
+                f.Show(Me)
+                check("list compared", Await f.CompareAll())
+                f.Refresh()
+                Using b As New Bitmap(f.Width, f.Height)
+                    f.DrawToBitmap(b, New Rectangle(0, 0, f.Width, f.Height)) : b.Save(Path.Combine(out, "list.png"))
+                End Using
+                Await f.SyncAll(False)
+                check("list done: " & String.Join(" | ", _s.Jobs.Select(Function(j) j.Status.ToString() & " " & j.Message)), _s.Jobs.Where(Function(j) j.Status = JobStatus.Done).Count() = 2 AndAlso _s.Jobs.Where(Function(j) j.Status = JobStatus.Failed).Count() = 1)
+                Await f.CompareAll()
+                check("list is the same afterwards", _s.Jobs.Where(Function(j) j.Status = JobStatus.Same).Count() = 2)
+                f.Close()
+            End Using
             Using d As New SettingsDialog(_s, WinRar.Find(""))
                 d.Show(Me) : d.Refresh()
                 Using b As New Bitmap(d.Width, d.Height)

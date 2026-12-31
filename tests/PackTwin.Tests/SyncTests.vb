@@ -20,7 +20,7 @@ Public MustInherit Class SyncTests
         _tool = If(k = ArchiveKind.Rar, DirectCast(_raw, ArchiveTool), New SevenTool(_seven))
         _e = New Engine(Function(any) _tool, Sub(l)
                                    For Each x In l
-                                       _bin.Add(Path.GetFileName(x)) : File.Delete(x)
+                                       _bin.Add(Path.GetFileName(x)) : File.SetAttributes(x, FileAttributes.Normal) : File.Delete(x)
                                    Next
                                End Sub, New SpeedBook(New Dictionary(Of String, Double)))
     End Sub
@@ -288,6 +288,54 @@ Public MustInherit Class SyncTests
         Finally
             For Each f In Directory.GetFiles(_root) : File.SetAttributes(f, FileAttributes.Normal) : Next
         End Try
+    End Sub
+
+    <Fact> Public Sub List_DoesEveryLine_AndOneBadLineStopsNothing()
+        Put("a\1.txt", "1") : Put("b\2.txt", "2") : Put("c\3.txt", "3")
+        Dim make = Function(n As String) New Job With {.Folder = Path.Combine(_f, n), .Archive = Path.Combine(_root, n & Path.GetExtension(_a))}
+        Dim jobs = {make("a"), make("b"), make("missing"), make("c")}, seen As New List(Of Double)
+        File.WriteAllText(jobs(1).Archive, "broken")
+        Dim run As New JobRunner(_e, Function(j, w) "")
+        run.Compare(jobs, CancellationToken.None, Sub(p) Return, Sub(j) Return)
+        Assert.Equal({JobStatus.Todo, JobStatus.Failed, JobStatus.Failed, JobStatus.Todo}, jobs.Select(Function(j) j.Status))
+        run.Sync(jobs, CancellationToken.None, Sub(p) seen.Add(p.Percent), Sub(j) Return)
+        Assert.Equal({JobStatus.Done, JobStatus.Failed, JobStatus.Failed, JobStatus.Done}, jobs.Select(Function(j) j.Status))
+        Assert.All(seen, Sub(v) Assert.InRange(v, 0, 100))
+        run.Compare(jobs, CancellationToken.None, Sub(p) Return, Sub(j) Return)
+        Assert.Equal(JobStatus.Same, jobs(0).Status) : Assert.Equal(JobStatus.Same, jobs(3).Status)
+        Assert.Equal("broken", File.ReadAllText(jobs(1).Archive))
+    End Sub
+
+    <Fact> Public Sub List_TwoFoldersOnOneArchive_NeverDeleteMoreThanAgreed()
+        Put("a\1.txt", "1") : Put("b\2.txt", "2")
+        Dim jobs = {New Job With {.Folder = Path.Combine(_f, "a"), .Archive = _a, .DeleteExtra = True}, New Job With {.Folder = Path.Combine(_f, "b"), .Archive = _a, .DeleteExtra = True}}
+        Dim run As New JobRunner(_e, Function(j, w) "")
+        run.Compare(jobs, CancellationToken.None, Sub(p) Return, Sub(j) Return)
+        run.Sync(jobs, CancellationToken.None, Sub(p) Return, Sub(j) Return)
+        Assert.Equal(JobStatus.Done, jobs(0).Status) : Assert.Equal(JobStatus.Failed, jobs(1).Status)
+        run.Compare(jobs, CancellationToken.None, Sub(p) Return, Sub(j) Return)
+        Assert.Equal(JobStatus.Same, jobs(0).Status)
+    End Sub
+
+    <Fact> Public Sub List_AsksForThePasswordOnce()
+        Put("a.txt", "1") : RarCmd(_f, "a", "-idq", "-ppw1", _a, "a.txt") : Put("b.txt", "2")
+        Dim asked = 0, answers = {"bad", "pw1"}
+        Dim run As New JobRunner(_e, Function(j, w)
+                                         asked += 1
+                                         Return answers(asked - 1)
+                                     End Function)
+        Dim jobs = {New Job With {.Folder = _f, .Archive = _a}}
+        run.Compare(jobs, CancellationToken.None, Sub(p) Return, Sub(j) Return)
+        run.Sync(jobs, CancellationToken.None, Sub(p) Return, Sub(j) Return)
+        Assert.Equal(JobStatus.Done, jobs(0).Status) : Assert.Equal(2, asked)
+        Assert.All(Cmp("pw1").Archive.Entries, Sub(x) Assert.True(x.Encrypted))
+    End Sub
+
+    <Fact> Public Sub List_FindsThePartner()
+        File.WriteAllText(_f & Path.GetExtension(_a), "x")
+        Assert.Equal(_f, Job.FromArchive(_f & Path.GetExtension(_a)).Folder)
+        Assert.Equal(_f & Path.GetExtension(_a), Job.FromFolder(_f).Archive)
+        Assert.Equal("", Job.FromArchive(_a).Folder)
     End Sub
 
     <Fact> Public Sub LevelIsKept()

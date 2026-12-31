@@ -37,8 +37,9 @@ Public Class PasswordDialog
             Return _box.Text
         End Get
     End Property
-    Public Sub New(wrong As Boolean)
+    Public Sub New(wrong As Boolean, Optional file As String = "")
         MyBase.New(T("Κωδικός ¤", "¤ password"))
+        If file <> "" Then AddText(file)
         AddText(If(wrong, T("Ο κωδικός δεν ταιριάζει. Γράψε τον ξανά.", "The password doesn't match. Type it again."), T("Το ¤ είναι κλειδωμένο με κωδικό.", "The ¤ is protected with a password.")), If(wrong, Theme.Red, Theme.Ink))
         Body.Controls.Add(_box)
         Dim show As New CheckBox With {.Text = T("Να φαίνεται", "Show it"), .AutoSize = True}

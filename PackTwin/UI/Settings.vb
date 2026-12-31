@@ -21,6 +21,8 @@ Public Class Settings
     ''' <summary>Measured bytes per second for each kind of work, for the time estimates.</summary>
     Public Property Speeds As New Dictionary(Of String, Double)
     Public Property Pairs As New List(Of Pair)
+    ''' <summary>The archive list.</summary>
+    Public Property Jobs As New List(Of Job)
 
     Private Shared ReadOnly Property FilePath As String
         Get
@@ -38,7 +40,7 @@ Public Class Settings
 
     Public Sub Save()
         Try
-            Pairs.RemoveAll(Function(p) p Is Nothing)
+            Pairs.RemoveAll(Function(p) p Is Nothing) : Jobs.RemoveAll(Function(j) j Is Nothing)
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath))
             SyncLock Speeds : File.WriteAllText(FilePath, JsonSerializer.Serialize(Me, New JsonSerializerOptions With {.WriteIndented = True})) : End SyncLock
         Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
