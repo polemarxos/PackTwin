@@ -604,6 +604,10 @@ Public Class MainForm
         lines.Add((sum.Text(), False))
         If sum.Older > 0 Then lines.Add((T("Προσοχή! Νεότερα αρχεία που θα αντικατασταθούν από παλιότερα: ", "Careful! Newer files that will be replaced by older ones: ") & sum.Older & "  (" & Names(jobs, Function(p) p.Older) & ")", True))
         If sum.Deletes > 0 Then lines.Add((T("Διαγράφονται όσα δεν υπάρχουν στην άλλη πλευρά: ", "What is not on the other side will be deleted: ") & sum.Deletes & "  (" & Names(jobs, Function(p) p.Deletes) & ")", True))
+        If jobs.Any(Function(j) j.ToArchive AndAlso j.Result.Archive.IsSolid AndAlso j.Plan.Replaces + j.Plan.Deletes > 0) Then
+            lines.Add((T("Solid αρχείο: για να αλλάξει ή να διαγραφεί κάτι, συμπιέζονται πάλι και τα υπόλοιπα, γι' αυτό αργεί: ", "Solid archive: to change or delete something, the rest is compressed again too, so it takes longer: ") &
+                       Names(jobs, Function(p) If(jobs.Any(Function(j) j.Plan Is p AndAlso j.ToArchive AndAlso j.Result.Archive.IsSolid), p.Replaces + p.Deletes, 0)), False))
+        End If
         lines.Add((T("Χρόνος: ", "Time: ") & Fmt.About(sum.Seconds), False))
         If jobs.All(Function(j) RecycleBin.Has(If(j.ToArchive, j.Archive, j.Folder))) Then
             lines.Add((T("Ό,τι αντικατασταθεί ή διαγραφεί θα πάει στον Κάδο Ανακύκλωσης.", "What is replaced or deleted goes to the Recycle Bin."), False))

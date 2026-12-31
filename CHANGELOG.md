@@ -5,7 +5,9 @@
 - Much faster for "solid" archives (most 7z files, and RAR files made with the solid option). They were compressed again twice, once for the files that go in and once for those that go out. Now it happens once.
 - After synchronizing, only what was compressed now is tested, not the parts that were carried over unchanged. The button "Test" or a new setting still tests everything.
 - With "Compare the contents too", files are no longer read a second time just before synchronizing.
-- The time shown beforehand now takes solid archives into account.
+- The time shown beforehand now takes solid archives into account, and you are told before synchronizing when an archive is solid.
+
+**About solid archives:** in a solid archive all files are compressed as one piece. It is smaller, but when one file is changed or deleted, everything has to be compressed again, so synchronizing takes about as long as making the archive anew. Only adding new files is quick. For big folders that change often, use a RAR without the solid option or a ZIP: there only the changes are written.
 
 ## 1.2.0
 

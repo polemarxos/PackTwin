@@ -24,4 +24,13 @@ Portable Windows app (VB.NET, .NET 10) that compares a folder with a RAR, ZIP or
 
 Nothing else to install. The first time it is needed, 7-Zip (7-zip.org) is downloaded to the `tools` folder next to the app. For RAR files it uses the WinRAR of the computer; if there is none, it asks and downloads WinRAR's Rar.exe from rarlab.com. WinRAR is trial software and needs a licence after 40 days. The versions and their SHA-256 are fixed in `PackTwin/Core/ToolStore.vb`.
 
+## Which kind of archive is quick?
+
+| Archive | When a file is changed or deleted |
+|---|---|
+| RAR without "solid", ZIP | Only the changes are written: quick |
+| RAR with "solid", most 7z | Everything is compressed again: about as long as making the archive anew |
+
+In a solid archive all files are compressed as one piece. That makes it smaller, but nothing inside can change on its own. Only adding new files is quick. For big folders that change often, a RAR without "solid" or a ZIP is the better choice.
+
 Build: `dotnet build PackTwin`. Tests need `rar` and `7zz` (`RAR_EXE`, `SEVEN_EXE`): `dotnet test tests/PackTwin.Tests`.
