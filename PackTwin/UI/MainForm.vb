@@ -706,7 +706,8 @@ Public Class MainForm
             Next
             File.WriteAllText(Path.Combine(base, T("Εργασίες", "Work") & ".7z"), "not an archive")
             For Each d1 In Directory.GetDirectories(base) : _s.Jobs.Add(Job.FromFolder(d1)) : Next
-            _s.Jobs(2).Archive = Path.ChangeExtension(_s.Jobs(2).Archive, ".rar")
+            Dim asRar = _s.Jobs.Single(Function(j) Path.GetFileName(j.Folder) = T("Φωτογραφίες", "Photos"))
+            asRar.Archive = Path.ChangeExtension(asRar.Archive, ".rar")
             Using f = MakeList()
                 f.Show(Me)
                 check("list compared", Await f.CompareAll())
