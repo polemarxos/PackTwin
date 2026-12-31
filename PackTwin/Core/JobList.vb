@@ -18,11 +18,18 @@ Public Class Job
     Public Property ToArchive As Boolean = True
     Public Property DeleteExtra As Boolean
     Public Property Checked As Boolean = True
+    ''' <summary>Compression of new files, 0-5, or -1 for "like the archive".</summary>
+    Public Property Level As Integer = -1
+    ''' <summary>Folder inside the archive that matches the folder; "" = the top, Nothing = find it.</summary>
+    Public Property Place As String = Nothing
 
     <JsonIgnore> Public Property Status As JobStatus
     <JsonIgnore> Public Property Message As String = ""
     <JsonIgnore> Public Property Result As CompareResult
     <JsonIgnore> Public Property Plan As New PlanCount
+    <JsonIgnore> Public Property LastReport As SyncReport
+    ''' <summary>Files the user has unticked since the comparison.</summary>
+    <JsonIgnore> Public Property Unticked As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
 
     <JsonIgnore> Public ReadOnly Property Dir As Direction
         Get
@@ -32,7 +39,7 @@ Public Class Job
 
     ''' <summary>Something about the line has changed, so what was found before no longer counts.</summary>
     Public Sub Reset()
-        Status = JobStatus.Fresh : Message = "" : Result = Nothing : Plan = New PlanCount
+        Status = JobStatus.Fresh : Message = "" : Result = Nothing : Plan = New PlanCount : Unticked.Clear()
     End Sub
 
     ''' <summary>What is wrong with the two paths, or "".</summary>
@@ -108,9 +115,6 @@ Public Class JobRunner
     Private ReadOnly _ask As Func(Of Job, Boolean, String)
     Public Property TestAfter As Boolean = True
     Public Property CheckContents As Boolean
-    ''' <summary>Chosen compression for an archive, 0-5, or -1 for "like the archive".</summary>
-    Public Property LevelOf As Func(Of Job, Integer) = Function(j) -1
-
     ''' <param name="ask">Asks for a password (job, the last one was wrong). "" = skip this line.</param>
     Public Sub New(engine As Engine, ask As Func(Of Job, Boolean, String))
         _engine = engine
@@ -145,12 +149,10 @@ Public Class JobRunner
         j.Status = JobStatus.Failed : j.Message = why : j.Result = Nothing : j.Plan = New PlanCount
     End Sub
 
-    Private Sub Look(j As Job, ct As CancellationToken, report As Action(Of ProgressInfo))
-        Dim r = _engine.Compare(j.Folder, j.Archive, PasswordOf(j), Nothing, CheckContents, ct, report)
-        ' Encrypted files with readable names: ask now, not in the middle of the work.
-        If r.Archive.AnyEncrypted AndAlso PasswordOf(j) = "" AndAlso Engine.Chosen(r, j.Dir, j.DeleteExtra).Count > 0 Then Throw New PasswordNeededException(False)
-        Dim plan = Engine.Chosen(r, j.Dir, j.DeleteExtra), c As New PlanCount
-        For Each p In plan
+    ''' <summary>Counts what is ticked in a compared line and writes its status. Needed again when a file is ticked or unticked.</summary>
+    Public Sub Recount(j As Job)
+        Dim c As New PlanCount, r = j.Result
+        For Each p In Engine.Chosen(r, j.Dir, j.DeleteExtra)
             If p.Item.IsDir Then c.Folders += 1 : Continue For
             Select Case p.What
                 Case Act.Add : c.Adds += 1
@@ -160,11 +162,29 @@ Public Class JobRunner
             If p.What = Act.Replace AndAlso p.Item.OverwritesNewer(j.Dir) Then c.Older += 1
             If p.What <> Act.Delete Then c.Bytes += If(j.ToArchive, p.Item.InFolder, p.Item.InRar).Size
         Next
-        If j.ToArchive AndAlso c.Any AndAlso r.Archive.ReadOnlyReason <> "" Then Throw New SyncException(r.Archive.ReadOnlyReason)
-        If c.Any Then c.Seconds = _engine.Forecast(r, j.Dir, j.DeleteExtra, TestAfter, LevelOf(j)).Seconds
-        j.Result = r : j.Plan = c
+        If c.Any Then c.Seconds = _engine.Forecast(r, j.Dir, j.DeleteExtra, TestAfter, j.Level).Seconds
+        j.Plan = c
         j.Status = If(c.Any, JobStatus.Todo, JobStatus.Same)
-        j.Message = If(c.Any, c.Text(), If(r.Items.All(Function(i) i.State = ItemState.Same), T("Ίδια", "Same"), T("Τίποτα να γίνει προς αυτή την πλευρά", "Nothing to do in this direction")))
+        If c.Any Then
+            j.Message = c.Text()
+        ElseIf r.Items.All(Function(i) i.State = ItemState.Same) Then
+            j.Message = T("Ίδια", "Same")
+        ElseIf r.Items.Any(Function(i) Not i.Checked AndAlso i.ActionFor(j.Dir, j.DeleteExtra) <> Act.None) Then
+            j.Message = T("Δεν έχεις τσεκάρει κάτι", "Nothing is ticked")
+        Else
+            j.Message = T("Τίποτα να γίνει προς αυτή την πλευρά", "Nothing to do in this direction")
+        End If
+        If r.Unreadable.Count > 0 Then j.Message &= T(". Δεν διαβάστηκαν: ", ". Could not be read: ") & r.Unreadable.Count
+        If r.SkippedLinks > 0 Then j.Message &= T(". Σύνδεσμοι που παραλείπονται: ", ". Links left out: ") & r.SkippedLinks
+    End Sub
+
+    Private Sub Look(j As Job, ct As CancellationToken, report As Action(Of ProgressInfo))
+        Dim r = _engine.Compare(j.Folder, j.Archive, PasswordOf(j), j.Place, CheckContents, ct, report)
+        ' Encrypted files with readable names: ask now, not in the middle of the work.
+        If r.Archive.AnyEncrypted AndAlso PasswordOf(j) = "" AndAlso Engine.Chosen(r, j.Dir, j.DeleteExtra).Count > 0 Then Throw New PasswordNeededException(False)
+        If j.ToArchive AndAlso r.Archive.ReadOnlyReason <> "" AndAlso Engine.Chosen(r, j.Dir, j.DeleteExtra).Count > 0 Then Throw New SyncException(r.Archive.ReadOnlyReason)
+        j.Result = r
+        Recount(j)
     End Sub
 
     Public Sub Compare(jobs As IReadOnlyList(Of Job), ct As CancellationToken, report As Action(Of ProgressInfo), changed As Action(Of Job))
@@ -185,32 +205,64 @@ Public Class JobRunner
         Return $"{n + 1}/{jobs.Count}  {Path.GetFileName(jobs(n).Archive)}:  "
     End Function
 
-    ''' <summary>Does the lines that were compared and have something to do.</summary>
+    ''' <summary>What the user saw and left ticked: the file, what happens to it, and whether an older one replaces a newer one.</summary>
+    Private Shared Function Agreed(j As Job) As HashSet(Of String)
+        Return New HashSet(Of String)(Engine.Chosen(j.Result, j.Dir, j.DeleteExtra).Select(Function(p) Mark(p.Item, p.What, j)), StringComparer.OrdinalIgnoreCase)
+    End Function
+    Private Shared Function Mark(i As CompareItem, what As Act, j As Job) As String
+        Return what.ToString() & If(i.OverwritesNewer(j.Dir), "!", "") & "|" & i.Rel
+    End Function
+
+    ''' <summary>Does the lines that were compared and have something to do. Only changes that were shown are made.</summary>
     Public Sub Sync(jobs As IReadOnlyList(Of Job), ct As CancellationToken, report As Action(Of ProgressInfo), changed As Action(Of Job))
-        Dim todo = jobs.Where(Function(j) j.Status = JobStatus.Todo).ToList()
+        Dim todo = jobs.Where(Function(j) j.Status = JobStatus.Todo AndAlso j.Result IsNot Nothing).ToList()
         Dim expected = todo.Select(Function(j) Math.Max(0.1, j.Plan.Seconds)).ToList(), whole = expected.Sum(), done = 0.0
         For n = 0 To todo.Count - 1
             ct.ThrowIfCancellationRequested()
-            Dim j = todo(n), at = n, agreed = j.Plan, later = expected.Skip(n + 1).Sum(), before = done
+            Dim j = todo(n), at = n, seen = Agreed(j), later = expected.Skip(n + 1).Sum(), before = done, unseen = 0
             Lang.ArchiveName = ArchiveTool.KindName(ArchiveTool.KindByName(j.Archive))
             Dim tell = Sub(p As ProgressInfo) report(New ProgressInfo With {.Text = Title(at, todo) & p.Text,
                 .Percent = 100 * (before + expected(at) * Math.Max(0, p.Percent) / 100) / whole, .SecondsLeft = If(p.SecondsLeft < 0, -1, p.SecondsLeft + later)})
             Dim rep As SyncReport = Nothing
             If Guarded(j, Sub()
-                              ' Looks again: an earlier line may have changed the same folder or archive.
+                              ' Looks again: an earlier line, or the user, may have changed the same folder or archive meanwhile.
                               Look(j, ct, tell)
-                              If j.Plan.Deletes > agreed.Deletes OrElse j.Plan.Older > agreed.Older Then
-                                  Throw New SyncException(T("Άλλαξε στο μεταξύ και θα χάνονταν περισσότερα αρχεία από όσα συμφώνησες. Δεν πείραξα τίποτα, κάνε ξανά σύγκριση.",
-                                                            "It has changed meanwhile and more files would be lost than you agreed to. Nothing was touched, compare again."))
-                              End If
-                              If j.Status = JobStatus.Todo Then rep = _engine.Sync(j.Result, j.Dir, j.DeleteExtra, PasswordOf(j), TestAfter, ct, tell, LevelOf(j))
-                          End Sub) AndAlso rep IsNot Nothing Then
+                              Dim was = If(j.Unticked, New HashSet(Of String))
+                              unseen = 0
+                              For Each i In j.Result.Items
+                                  Dim what = i.ActionFor(j.Dir, j.DeleteExtra)
+                                  If what = Act.None OrElse seen.Contains(Mark(i, what, j)) Then Continue For
+                                  i.Checked = False
+                                  If Not was.Contains(i.Rel) Then unseen += 1
+                              Next
+                              Recount(j)
+                              If j.Status = JobStatus.Todo Then rep = _engine.Sync(j.Result, j.Dir, j.DeleteExtra, PasswordOf(j), TestAfter, ct, tell, j.Level)
+                          End Sub) Then
+                Dim more = If(unseen > 0, T(" Στο μεταξύ προέκυψαν κι άλλες αλλαγές, που δεν έγιναν. Κάνε ξανά σύγκριση.", " Other changes have come up meanwhile and were not made. Compare again."), "")
+                j.LastReport = If(rep, New SyncReport())
+                If j.LastReport.Problems.Count > 0 Then
+                    j.Status = JobStatus.Partly
+                    j.Message = T("Δεν έγιναν όλα: ", "Not everything was done: ") & rep.Problems(0) & If(rep.Problems.Count > 1, " (+" & rep.Problems.Count - 1 & ")", "") & more
+                Else
+                    j.Status = If(more = "", JobStatus.Done, JobStatus.Partly)
+                    j.Message = If(rep Is Nothing, T("Δεν χρειάστηκε κάτι.", "Nothing was needed."), T("Έγινε: ", "Done: ") & j.Plan.Text()) & more
+                End If
                 j.Result = Nothing : j.Plan = New PlanCount
-                j.Status = If(rep.Problems.Count = 0, JobStatus.Done, JobStatus.Partly)
-                j.Message = If(rep.Problems.Count = 0, T("Έγινε", "Done"), T("Δεν έγιναν όλα: ", "Not everything was done: ") & rep.Problems(0) & If(rep.Problems.Count > 1, " (+" & rep.Problems.Count - 1 & ")", ""))
             End If
             done += expected(n)
             changed(j)
         Next
     End Sub
+
+    ''' <summary>Packs the whole archive of a line again. False = it failed, with the reason in the line.</summary>
+    Public Function Recompress(j As Job, level As Integer, ct As CancellationToken, report As Action(Of ProgressInfo)) As Boolean
+        Dim out As (OldSize As Long, NewSize As Long, Problems As List(Of String)) = Nothing, arc = j.Result.Archive
+        Lang.ArchiveName = ArchiveTool.KindName(arc.Kind)
+        If Not Guarded(j, Sub() out = _engine.Recompress(arc, level, PasswordOf(j), ct, report)) Then Return False
+        j.Reset()
+        j.Level = level ' new files should follow the same level
+        j.Status = If(out.Problems.Count = 0, JobStatus.Done, JobStatus.Partly)
+        j.Message = T("Έγινε. Μέγεθος πριν: ", "Done. Size before: ") & Fmt.Size(out.OldSize) & T(", τώρα: ", ", now: ") & Fmt.Size(out.NewSize) & If(out.Problems.Count > 0, ". " & out.Problems(0), "")
+        Return True
+    End Function
 End Class

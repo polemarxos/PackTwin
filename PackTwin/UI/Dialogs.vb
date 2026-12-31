@@ -91,6 +91,7 @@ Public Class SettingsDialog
     Private ReadOnly _exe As New TextBox With {.Width = 380}
     Private ReadOnly _test As New CheckBox With {.AutoSize = True}
     Private ReadOnly _news As New CheckBox With {.AutoSize = True}
+    Private ReadOnly _deep As New CheckBox With {.AutoSize = True}
     Public Property CheckNow As Boolean
     Private ReadOnly _s As Settings
 
@@ -113,6 +114,9 @@ Public Class SettingsDialog
         _test.Text = T("Δοκιμή του νέου συμπιεσμένου πριν αντικαταστήσει το παλιό (πιο αργό, πιο σίγουρο)", "Test the new archive before it replaces the old one (slower, safer)")
         _test.Checked = s.TestAfter
         Body.Controls.Add(_test)
+        _deep.Text = T("Σύγκριση και των περιεχομένων, όχι μόνο μεγέθους και ημερομηνίας (πιο αργό)", "Compare the contents too, not only size and date (slower)")
+        _deep.Checked = s.CheckContents
+        Body.Controls.Add(_deep)
         _news.Text = T("Έλεγχος για νέα έκδοση στην αρχή", "Look for a new version at the start")
         _news.Checked = s.CheckUpdates
         Body.Controls.Add(_news)
@@ -139,6 +143,7 @@ Public Class SettingsDialog
                 _s.RarExe = _exe.Text.Trim()
                 _s.TestAfter = _test.Checked
                 _s.CheckUpdates = _news.Checked
+                _s.CheckContents = _deep.Checked
                 _s.Save()
             End If
         End If

@@ -8,7 +8,7 @@
     <StartupObject>PackTwin.Program</StartupObject>
     <OptionStrict>On</OptionStrict>
     <OptionInfer>On</OptionInfer>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <Product>PackTwin</Product>
     <Description>PackTwin</Description>
     <ApplicationIcon>app.ico</ApplicationIcon>

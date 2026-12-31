@@ -306,15 +306,27 @@ Public MustInherit Class SyncTests
         Assert.Equal("broken", File.ReadAllText(jobs(1).Archive))
     End Sub
 
-    <Fact> Public Sub List_TwoFoldersOnOneArchive_NeverDeleteMoreThanAgreed()
+    <Fact> Public Sub List_MakesOnlyTheChangesThatWereShown()
         Put("a\1.txt", "1") : Put("b\2.txt", "2")
         Dim jobs = {New Job With {.Folder = Path.Combine(_f, "a"), .Archive = _a, .DeleteExtra = True}, New Job With {.Folder = Path.Combine(_f, "b"), .Archive = _a, .DeleteExtra = True}}
-        Dim run As New JobRunner(_e, Function(j, w) "")
-        run.Compare(jobs, CancellationToken.None, Sub(p) Return, Sub(j) Return)
-        run.Sync(jobs, CancellationToken.None, Sub(p) Return, Sub(j) Return)
-        Assert.Equal(JobStatus.Done, jobs(0).Status) : Assert.Equal(JobStatus.Failed, jobs(1).Status)
-        run.Compare(jobs, CancellationToken.None, Sub(p) Return, Sub(j) Return)
-        Assert.Equal(JobStatus.Same, jobs(0).Status)
+        Dim run As New JobRunner(_e, Function(x, w) "")
+        run.Compare(jobs, CancellationToken.None, Sub(p) Return, Sub(x) Return)
+        Put("a\late.txt", "came after the comparison")
+        run.Sync(jobs, CancellationToken.None, Sub(p) Return, Sub(x) Return)
+        ' late.txt was not shown, and neither was that the second line would delete the first one's file.
+        Assert.Equal({JobStatus.Partly, JobStatus.Partly}, jobs.Select(Function(x) x.Status))
+        Assert.Equal({"1.txt", "2.txt"}, _e.Compare(_f, _a, "", "", False, CancellationToken.None, Sub(p) Return).Archive.Entries.Select(Function(x) x.Rel).OrderBy(Function(x) x))
+    End Sub
+
+    <Fact> Public Sub List_UntickedFileStaysOut()
+        Put("a.txt", "1") : Put("b.txt", "2")
+        Dim jobs = {New Job With {.Folder = _f, .Archive = _a}}, run As New JobRunner(_e, Function(x, w) "")
+        run.Compare(jobs, CancellationToken.None, Sub(p) Return, Sub(x) Return)
+        jobs(0).Result.Items.Single(Function(i) i.Rel = "b.txt").Checked = False : jobs(0).Unticked.Add("b.txt") : run.Recount(jobs(0))
+        Assert.Equal(1, jobs(0).Plan.Adds)
+        run.Sync(jobs, CancellationToken.None, Sub(p) Return, Sub(x) Return)
+        Assert.Equal(JobStatus.Done, jobs(0).Status) : Assert.Equal(1, jobs(0).LastReport.Added)
+        Assert.Equal(ItemState.OnlyFolder, StateOf(Cmp(), "b.txt"))
     End Sub
 
     <Fact> Public Sub List_AsksForThePasswordOnce()

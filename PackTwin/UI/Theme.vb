@@ -23,6 +23,19 @@ Public Module Theme
         Return b
     End Function
 
+    ''' <summary>The look of both lists.</summary>
+    Public Sub StyleGrid(g As DataGridView)
+        Dim head = Color.FromArgb(236, 238, 243)
+        g.Dock = DockStyle.Fill : g.ReadOnly = True : g.RowHeadersVisible = False : g.BorderStyle = BorderStyle.None : g.VirtualMode = True
+        g.AllowUserToAddRows = False : g.AllowUserToDeleteRows = False : g.AllowUserToResizeRows = False
+        g.SelectionMode = DataGridViewSelectionMode.FullRowSelect : g.BackgroundColor = Card : g.GridColor = Color.FromArgb(234, 236, 241)
+        g.CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal : g.EnableHeadersVisualStyles = False
+        g.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None : g.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing
+        g.ColumnHeadersHeight = 30 : g.RowTemplate.Height = 28 : g.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill
+        g.ColumnHeadersDefaultCellStyle = New DataGridViewCellStyle With {.BackColor = head, .ForeColor = Muted, .SelectionBackColor = head, .SelectionForeColor = Muted, .Padding = New Padding(4, 0, 0, 0)}
+        g.DefaultCellStyle = New DataGridViewCellStyle With {.BackColor = Card, .ForeColor = Ink, .SelectionBackColor = Color.FromArgb(222, 238, 236), .SelectionForeColor = Ink, .Padding = New Padding(4, 0, 0, 0)}
+    End Sub
+
     ''' <summary>A button that stays pressed, one of a group.</summary>
     Public Function MakeToggle(text As String) As RadioButton
         Dim r As New RadioButton With {.Text = text, .Appearance = Appearance.Button, .AutoSize = True, .FlatStyle = FlatStyle.Flat,
@@ -38,24 +51,6 @@ Public Module Theme
         Return r
     End Function
 End Module
-
-''' <summary>White panel with a coloured edge, for the two sides.</summary>
-Public Class SideCard
-    Inherits TableLayoutPanel
-    Public Property Accent As Color
-    Public Sub New()
-        DoubleBuffered = True
-        ResizeRedraw = True
-        BackColor = Theme.Card
-    End Sub
-    Protected Overrides Sub OnPaint(e As PaintEventArgs)
-        MyBase.OnPaint(e)
-        Using p As New Pen(Theme.Line), b As New SolidBrush(Accent)
-            e.Graphics.DrawRectangle(p, 0, 0, Width - 1, Height - 1)
-            e.Graphics.FillRectangle(b, 0, 0, LogicalToDeviceUnits(5), Height)
-        End Using
-    End Sub
-End Class
 
 Public Class SmoothGrid
     Inherits DataGridView

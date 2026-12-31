@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0
+
+- One window with one list: every folder and its archive is a line of the list, also when there is only one.
+- Compare always comes first. Below the list you see every file that will be added, updated or deleted, for one line or for several together, and can untick what you don't want. "Synchronize" stays off until every ticked line has been compared.
+- Only changes that were shown are made. If something else changes in the meantime, it is left alone and you are told to compare again.
+- New lines are compared as soon as you add or change them.
+- Compression and the place inside the archive are now chosen for each line with "Edit…". "Compare the contents too" is in Settings.
+
 ## 1.1.0
 
 - New: a list of archives. Add as many folders with their archives as you like, compare them all and synchronize them all in one go. Each line has its own direction, and one that fails doesn't stop the rest.

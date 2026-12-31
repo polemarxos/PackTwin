@@ -46,13 +46,6 @@ Public Class Settings
         Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
         End Try
     End Sub
-
-    Public Sub Remember(folder As String, rar As String, level As Integer)
-        Pairs.RemoveAll(Function(p) p.Folder.Equals(folder, StringComparison.OrdinalIgnoreCase) AndAlso p.Rar.Equals(rar, StringComparison.OrdinalIgnoreCase))
-        Pairs.Insert(0, New Pair With {.Folder = folder, .Rar = rar, .Level = level})
-        If Pairs.Count > 12 Then Pairs.RemoveRange(12, Pairs.Count - 12)
-        Save()
-    End Sub
 End Class
 
 Public Module WinRar
