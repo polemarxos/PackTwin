@@ -1,0 +1,691 @@
+Imports System.IO
+Imports System.IO.Hashing
+Imports System.Text
+Imports System.Threading
+
+Public Class Engine
+    Private ReadOnly _tools As Func(Of ArchiveKind, ArchiveTool)
+    Private ReadOnly _book As SpeedBook
+    ''' <summary>Sends files to the Recycle Bin. Files that still exist afterwards were not removed.</summary>
+    Private ReadOnly _recycle As Action(Of IReadOnlyList(Of String))
+
+    Public Sub New(tools As Func(Of ArchiveKind, ArchiveTool), recycle As Action(Of IReadOnlyList(Of String)), book As SpeedBook)
+        _tools = tools
+        _book = book
+        _recycle = recycle
+    End Sub
+
+    ' ---------------------------------------------------------------- reading
+
+    ''' <summary>photos.part3.rar is opened from photos.part1.rar.</summary>
+    Public Shared Function FirstVolume(archive As String) As String
+        If RegularExpressions.Regex.IsMatch(archive, "\.(7z|zip)\.\d{3}$", RegularExpressions.RegexOptions.IgnoreCase) Then
+            Dim start = archive.Substring(0, archive.Length - 3) & "001"
+            Return If(File.Exists(start), start, archive)
+        End If
+        Dim m = RegularExpressions.Regex.Match(archive, "^(.*\.part)(\d+)(\.rar)$", RegularExpressions.RegexOptions.IgnoreCase)
+        If Not m.Success OrElse Integer.Parse(m.Groups(2).Value) = 1 Then Return archive
+        Dim first = m.Groups(1).Value & "1".PadLeft(m.Groups(2).Length, "0"c) & m.Groups(3).Value
+        Return If(File.Exists(first), first, archive)
+    End Function
+
+    Public Shared Function ScanFolder(folder As String, exclude As String, result As CompareResult, ct As CancellationToken) As List(Of Entry)
+        Dim list As New List(Of Entry), stack As New Stack(Of DirectoryInfo)
+        Dim root = New DirectoryInfo(folder)
+        stack.Push(root)
+        While stack.Count > 0
+            ct.ThrowIfCancellationRequested()
+            Dim d = stack.Pop()
+            Dim children As FileSystemInfo()
+            Try
+                children = d.GetFileSystemInfos()
+            Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+                If d Is root Then Throw New SyncException(T("Δεν ανοίγει ο φάκελος: ", "The folder can't be opened: ") & ex.Message)
+                result.Unreadable.Add(Path.GetRelativePath(folder, d.FullName).Replace("/"c, "\"c))
+                Continue While
+            End Try
+            For Each c In children
+                If c.Name.StartsWith(Paths.TempMark, StringComparison.OrdinalIgnoreCase) Then Continue For
+                If exclude <> "" AndAlso String.Equals(c.FullName, exclude, StringComparison.OrdinalIgnoreCase) Then Continue For
+                If c.LinkTarget IsNot Nothing Then result.SkippedLinks += 1 : Continue For
+                Dim e As New Entry With {.Rel = Path.GetRelativePath(folder, c.FullName).Replace("/"c, "\"c), .TimeUtc = c.LastWriteTimeUtc}
+                Dim sub1 = TryCast(c, DirectoryInfo)
+                If sub1 IsNot Nothing Then
+                    e.IsDir = True
+                    stack.Push(sub1)
+                Else
+                    e.Size = DirectCast(c, FileInfo).Length
+                End If
+                list.Add(e)
+            Next
+        End While
+        Return list
+    End Function
+
+    ''' <summary>
+    ''' "Add to archive" on a folder stores Photos\a.jpg, not a.jpg. When everything in the ¤ is in one top folder
+    ''' with the name of the chosen folder, that top folder is the match.
+    ''' </summary>
+    Public Shared Function GuessPrefix(folder As String, info As ArchiveInfo, folderEntries As List(Of Entry)) As String
+        Dim tops = TopFolders(info)
+        Dim name = Path.GetFileName(Path.TrimEndingDirectorySeparator(folder))
+        If tops.Count <> 1 OrElse Not tops(0).Equals(name, StringComparison.OrdinalIgnoreCase) Then Return ""
+        If info.Entries.Any(Function(e) Not e.IsDir AndAlso Not e.Rel.Contains("\"c)) Then Return ""
+        If folderEntries.Any(Function(e) e.IsDir AndAlso e.Rel.Equals(name, StringComparison.OrdinalIgnoreCase)) Then Return ""
+        Return tops(0)
+    End Function
+
+    Public Shared Function TopFolders(info As ArchiveInfo) As List(Of String)
+        Return info.Entries.Where(Function(e) e.IsDir OrElse e.Rel.Contains("\"c)).
+            Select(Function(e) e.Rel.Split("\"c)(0)).Distinct(StringComparer.OrdinalIgnoreCase).
+            OrderBy(Function(s) s, StringComparer.CurrentCultureIgnoreCase).ToList()
+    End Function
+
+    ''' <param name="prefix">Folder inside the ¤, or Nothing to find it.</param>
+    Public Function Compare(folder As String, archive As String, password As String, prefix As String, checkContents As Boolean,
+                            ct As CancellationToken, report As Action(Of ProgressInfo)) As CompareResult
+        folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder))
+        archive = FirstVolume(Path.GetFullPath(archive))
+        If Not Directory.Exists(folder) Then Throw New SyncException(T("Ο φάκελος δεν υπάρχει.", "The folder does not exist."))
+        Dim res As New CompareResult With {.Folder = folder}
+        report(New ProgressInfo With {.Text = T("Διαβάζω το ¤…", "Reading the ¤…")})
+        Dim kind = ArchiveTool.KindOf(archive)
+        If Not kind.HasValue Then Throw New SyncException(T("Αυτό το αρχείο δεν είναι RAR, ZIP ή 7z.", "This file is not a RAR, ZIP or 7z."))
+        res.Archive = If(File.Exists(archive), _tools(kind.Value).List(archive, password, ct),
+                         New ArchiveInfo With {.FilePath = archive, .Stamp = "-", .Kind = kind.Value})
+        If archive.EndsWith(".001", StringComparison.Ordinal) Then res.Archive.IsVolume = True
+        report(New ProgressInfo With {.Text = T("Διαβάζω τον φάκελο…", "Reading the folder…")})
+        Dim left = ScanFolder(folder, archive, res, ct)
+        res.Prefix = If(prefix, GuessPrefix(folder, res.Archive, left))
+
+        Dim items As New Dictionary(Of String, CompareItem)(StringComparer.OrdinalIgnoreCase)
+        For Each e In left
+            items(e.Rel) = New CompareItem With {.Rel = e.Rel, .IsDir = e.IsDir, .InFolder = e, .State = ItemState.OnlyFolder}
+        Next
+        Dim cut = If(res.Prefix = "", 0, res.Prefix.Length + 1)
+        For Each e In res.Archive.Entries
+            If cut > 0 AndAlso Not e.Rel.StartsWith(res.Prefix & "\", StringComparison.OrdinalIgnoreCase) Then Continue For
+            Dim rel = e.Rel.Substring(cut)
+            Dim it As CompareItem = Nothing
+            If e.IsSpecial Then
+                res.SkippedLinks += 1
+                If items.TryGetValue(rel, it) Then it.State = ItemState.Conflict
+                Continue For
+            End If
+            If Not items.TryGetValue(rel, it) Then
+                items(rel) = New CompareItem With {.Rel = rel, .IsDir = e.IsDir, .InRar = e,
+                    .State = If(Paths.IsSafe(rel), ItemState.OnlyRar, ItemState.Conflict)}
+            Else
+                it.InRar = e
+                it.State = If(it.IsDir <> e.IsDir, ItemState.Conflict, ItemState.Same)
+            End If
+        Next
+        ' Some archives list a\b.txt without listing the folder a.
+        For Each it In items.Values.ToList()
+            If it.InRar Is Nothing Then Continue For
+            Dim p = Paths.ParentOf(it.Rel)
+            While p <> ""
+                Dim pi As CompareItem = Nothing
+                If items.TryGetValue(p, pi) Then
+                    If pi.IsDir AndAlso pi.State = ItemState.OnlyFolder Then pi.State = ItemState.Same
+                    If Not pi.IsDir Then pi.State = ItemState.Conflict
+                End If
+                p = Paths.ParentOf(p)
+            End While
+        Next
+        ' Nothing under a conflict is touched.
+        For Each it In items.Values
+            Dim p = Paths.ParentOf(it.Rel)
+            While p <> ""
+                Dim pi As CompareItem = Nothing
+                If items.TryGetValue(p, pi) AndAlso pi.State = ItemState.Conflict Then it.State = ItemState.Conflict : Exit While
+                p = Paths.ParentOf(p)
+            End While
+        Next
+
+        Dim both = items.Values.Where(Function(i) i.State = ItemState.Same AndAlso Not i.IsDir AndAlso i.InRar IsNot Nothing).ToList()
+        Dim toHash As New List(Of CompareItem)
+        For Each it In both
+            it.State = ByDate(it)
+            If it.InFolder.Size <> it.InRar.Size Then
+                If it.State = ItemState.Same Then it.State = ItemState.Differs
+            ElseIf it.State <> ItemState.Same OrElse checkContents Then
+                If it.InRar.Crc.HasValue Then toHash.Add(it) Else res.Unverified += 1
+            End If
+        Next
+        Dim clock = Diagnostics.Stopwatch.StartNew()
+        Dim total = Math.Max(1L, toHash.Sum(Function(i) i.InFolder.Size)), done = 0L
+        For Each it In toHash
+            Dim crc = CrcOf(Paths.Under(folder, it.Rel), ct,
+                            Sub(n)
+                                done += n
+                                report(New ProgressInfo With {.Text = T("Ελέγχω τα περιεχόμενα…", "Checking the contents…"), .Percent = Math.Min(100, done * 100.0 / total),
+                                    .SecondsLeft = If(clock.Elapsed.TotalSeconds < 1, -1, clock.Elapsed.TotalSeconds * (total - done) / Math.Max(1, done))})
+                            End Sub)
+            If crc.HasValue Then
+                If crc.Value = it.InRar.Crc.Value Then
+                    it.State = ItemState.Same
+                ElseIf it.State = ItemState.Same Then
+                    it.State = ItemState.Differs
+                End If
+            Else
+                res.Unreadable.Add(it.Rel)
+            End If
+        Next
+        res.Items = items.Values.OrderBy(Function(i) i.Rel, StringComparer.CurrentCultureIgnoreCase).ToList()
+        Return res
+    End Function
+
+    Private Shared Function SameTime(a As Entry, inRar As Entry) As Boolean
+        Return Math.Abs((a.TimeUtc - inRar.TimeUtc).TotalSeconds) <= 2 OrElse Math.Abs((a.TimeUtc - inRar.OtherTimeUtc).TotalSeconds) <= 2
+    End Function
+
+    ''' <summary>FAT drives and old ¤s keep time in steps of two seconds.</summary>
+    Private Shared Function ByDate(it As CompareItem) As ItemState
+        Dim diff = (it.InFolder.TimeUtc - it.InRar.TimeUtc).TotalSeconds
+        If SameTime(it.InFolder, it.InRar) Then Return ItemState.Same
+        Return If(diff > 0, ItemState.NewerFolder, ItemState.NewerRar)
+    End Function
+
+    Private Shared Function CrcOf(path As String, ct As CancellationToken, onBytes As Action(Of Long)) As UInteger?
+        Try
+            Dim h As New Crc32(), buf(1024 * 1024 - 1) As Byte
+            Using fs As New FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite Or FileShare.Delete, 1, FileOptions.SequentialScan)
+                Do
+                    ct.ThrowIfCancellationRequested()
+                    Dim n = fs.Read(buf, 0, buf.Length)
+                    If n = 0 Then Exit Do
+                    If n = buf.Length Then h.Append(buf) Else h.Append(buf.AsMemory(0, n).ToArray())
+                    onBytes(n)
+                Loop
+            End Using
+            Return h.GetCurrentHashAsUInt32()
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+            Return Nothing
+        End Try
+    End Function
+
+    ' ---------------------------------------------------------------- changing
+
+    Public Shared Function Chosen(res As CompareResult, dir As Direction, deleteExtra As Boolean) As List(Of (Item As CompareItem, What As Act))
+        Return res.Items.Where(Function(i) i.Checked).Select(Function(i) (Item:=i, What:=i.ActionFor(dir, deleteExtra))).
+            Where(Function(x) x.What <> Act.None).ToList()
+    End Function
+
+    Public Function Sync(res As CompareResult, dir As Direction, deleteExtra As Boolean, password As String, testAfter As Boolean,
+                         ct As CancellationToken, report As Action(Of ProgressInfo), Optional level As Integer = -1) As SyncReport
+        Dim plan = Chosen(res, dir, deleteExtra)
+        Dim rep As New SyncReport()
+        If plan.Count = 0 Then Return rep
+        If ArchiveTool.StampOf(res.Archive.FilePath) <> res.Archive.Stamp Then Throw Changed(Path.GetFileName(res.Archive.FilePath))
+        For Each p In plan
+            If p.Item.InFolder IsNot Nothing AndAlso Not p.Item.IsDir Then
+                Dim f As New FileInfo(Paths.Under(res.Folder, p.Item.Rel))
+                If Not f.Exists OrElse f.Length <> p.Item.InFolder.Size OrElse f.LastWriteTimeUtc <> p.Item.InFolder.TimeUtc Then Throw Changed(p.Item.Rel)
+            ElseIf p.Item.InFolder Is Nothing AndAlso dir = Direction.RarToFolder AndAlso Not p.Item.IsDir AndAlso
+                   File.Exists(Paths.Under(res.Folder, p.Item.Rel)) Then
+                Throw Changed(p.Item.Rel)
+            End If
+        Next
+        If dir = Direction.FolderToRar Then ToArchive(res, plan, password, testAfter, level, ct, report, rep) Else ToFolder(res, plan, password, ct, report, rep)
+        Return rep
+    End Function
+
+    Private Shared Function Changed(name As String) As SyncException
+        Return New SyncException(T($"Το «{name}» άλλαξε μετά τη σύγκριση. Δεν πείραξα τίποτα. Κάνε ξανά σύγκριση.",
+                                   $"""{name}"" changed after the comparison. Nothing was touched. Compare again."))
+    End Function
+
+    Private Shared Sub TryDelete(file As String)
+        Try
+            If IO.File.Exists(file) Then IO.File.SetAttributes(file, FileAttributes.Normal) : IO.File.Delete(file)
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+        End Try
+    End Sub
+
+    Friend Shared Sub NeedSpace(folder As String, bytes As Long)
+        Dim free As Long
+        Try
+            free = New DriveInfo(Path.GetPathRoot(folder)).AvailableFreeSpace
+        Catch ex As Exception
+            Return ' network folders can't tell
+        End Try
+        If free < bytes Then Throw New SyncException(T($"Χρειάζονται {Fmt.Size(bytes)} ελεύθερα στον δίσκο και υπάρχουν {Fmt.Size(free)}. Δεν πείραξα τίποτα.",
+                                                       $"{Fmt.Size(bytes)} of free disk space is needed and there is {Fmt.Size(free)}. Nothing was touched."))
+    End Sub
+
+    ''' <summary>One wrong password would otherwise put files with two passwords in the same archive.</summary>
+    Private Shared Sub CheckPassword(tool As ArchiveTool, arc As ArchiveInfo, password As String, ct As CancellationToken)
+        If password = "" OrElse Not arc.Exists OrElse arc.HeadersEncrypted Then Return
+        Dim e = arc.Entries.Where(Function(x) x.Encrypted AndAlso x.Size > 0 AndAlso Not x.IsDir AndAlso x.Target = "").OrderBy(Function(x) x.Size).FirstOrDefault()
+        If e Is Nothing Then Return
+        Dim r = tool.Test(arc.FilePath, e.Rel, password, ct, Nothing)
+        If r.BadPassword Then Throw New PasswordNeededException(True)
+        If r.Failed Then Throw New SyncException(T("Δεν μπόρεσα να ελέγξω τον κωδικό. Δεν πείραξα τίποτα", "The password could not be checked. Nothing was touched") & tool.Explain(r))
+    End Sub
+
+    ' ---------------------------------------------------------------- compression level and time
+
+    ''' <param name="level">0-5, or -1 for "like the archive".</param>
+    Public Shared Function PackingOf(arc As ArchiveInfo, folder As String, items As List(Of CompareItem), level As Integer) As Packing
+        Dim p As New Packing With {.HideNames = arc.HeadersEncrypted, .ZipCrypto = arc.ZipCrypto}
+        Dim files = arc.Entries.Where(Function(e) Not e.IsDir AndAlso Not e.IsSpecial AndAlso e.Size > 0 AndAlso e.Target = "").ToList()
+        ' Programs store small or already packed files as they are at any level, so those say nothing.
+        Dim packed = files.Where(Function(e) e.Level <> 0 AndAlso e.Method <> "Copy").ToList()
+        Dim told = packed.Where(Function(e) e.Level > 0).GroupBy(Function(e) e.Level).OrderByDescending(Function(g) g.Sum(Function(e) e.Size)).FirstOrDefault()
+        If arc.SavedLevel >= 0 Then
+            p.Level = arc.SavedLevel : p.Known = True
+        ElseIf told IsNot Nothing Then
+            p.Level = told.Key : p.Known = True
+        ElseIf packed.Count = 0 AndAlso files.Count > 0 AndAlso items.Any(Function(i) i.State = ItemState.Same AndAlso Not i.IsDir AndAlso i.InFolder IsNot Nothing AndAlso i.InFolder.Size > 4096 AndAlso
+                                                                         i.InRar IsNot Nothing AndAlso Shrinks(Paths.Under(folder, i.Rel))) Then
+            p.Level = 0 : p.Known = True ' something that would shrink was stored: the archive was made without compression
+        End If
+        p.Method = If(packed.Where(Function(e) e.Method <> "").GroupBy(Function(e) e.Method).OrderByDescending(Function(g) g.Sum(Function(e) e.Size)).FirstOrDefault()?.Key, "")
+        If files.Count > 0 Then p.DictBytes = files.Max(Function(e) e.DictBytes)
+        If level >= 0 Then p.Level = level : p.Known = True
+        Return p
+    End Function
+
+    Private Shared Function Shrinks(file As String) As Boolean
+        Try
+            Dim buf(65535) As Byte, n As Integer
+            Using fs As New FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite Or FileShare.Delete) : n = fs.Read(buf, 0, buf.Length) : End Using
+            Using ms As New MemoryStream()
+                Using d As New IO.Compression.DeflateStream(ms, IO.Compression.CompressionLevel.Fastest, True) : d.Write(buf, 0, n) : End Using
+                Return ms.Length < n * 0.8
+            End Using
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+            Return False
+        End Try
+    End Function
+
+    ''' <param name="putBytes">-1 when nothing is added.</param>
+    Private Shared Function StagesOf(arc As ArchiveInfo, level As Integer, putBytes As Long, deletes As Boolean, testAfter As Boolean) As List(Of Stage)
+        Dim list As New List(Of Stage), size = If(arc.Exists, New FileInfo(arc.FilePath).Length, 0L)
+        If arc.Exists Then list.Add(New Stage("copy", size))
+        If putBytes >= 0 Then list.Add(New Stage(arc.Kind.ToString() & level, putBytes))
+        If deletes Then list.Add(New Stage("delete", size))
+        If testAfter Then list.Add(New Stage("test" & arc.Kind.ToString(), arc.Entries.Sum(Function(e) e.Size) + Math.Max(0, putBytes)))
+        list.Add(New Stage("check", 0))
+        Return list
+    End Function
+
+    ''' <summary>In a solid archive everything before a file must be unpacked too.</summary>
+    Private Shared Function UnpackBytes(arc As ArchiveInfo, files As List(Of CompareItem)) As Long
+        Return If(arc.IsSolid AndAlso files.Count > 0, arc.Entries.Sum(Function(e) e.Size), files.Sum(Function(i) i.InRar.Size))
+    End Function
+
+    ''' <summary>Seconds the job will probably take. Rough = this computer has not done such a job before.</summary>
+    Public Function Forecast(res As CompareResult, dir As Direction, deleteExtra As Boolean, testAfter As Boolean, level As Integer) As (Seconds As Double, Rough As Boolean)
+        Dim plan = Chosen(res, dir, deleteExtra), stages As List(Of Stage)
+        Dim puts = plan.Where(Function(p) p.What <> Act.Delete).Select(Function(p) p.Item).ToList()
+        If dir = Direction.FolderToRar Then
+            stages = StagesOf(res.Archive, PackingOf(res.Archive, res.Folder, res.Items, level).Level, If(puts.Count > 0, puts.Sum(Function(i) i.InFolder.Size), -1),
+                              plan.Any(Function(p) p.What = Act.Delete), testAfter)
+        Else
+            stages = {New Stage("unpack" & res.Archive.Kind.ToString(), UnpackBytes(res.Archive, puts.Where(Function(i) Not i.IsDir).ToList()))}.ToList()
+        End If
+        Return (JobMeter.Total(stages, _book), stages.Any(Function(s) s.Bytes > 20 * 1048576 AndAlso Not _book.Knows(s.Key)))
+    End Function
+
+    ''' <summary>All the work is done on a copy; the real RAR is swapped only after the copy was read back.</summary>
+    Private Sub ToArchive(res As CompareResult, plan As List(Of (Item As CompareItem, What As Act)), password As String, testAfter As Boolean, level As Integer,
+                      ct As CancellationToken, report As Action(Of ProgressInfo), rep As SyncReport)
+        Dim arc = res.Archive
+        If arc.ReadOnlyReason <> "" Then Throw New SyncException(arc.ReadOnlyReason)
+        If arc.AnyEncrypted AndAlso password = "" Then Throw New PasswordNeededException(False)
+        If password <> "" AndAlso arc.Exists AndAlso Not arc.AnyEncrypted Then password = ""
+        Dim home = Path.GetDirectoryName(arc.FilePath)
+        Dim id = Guid.NewGuid().ToString("N").Substring(0, 8)
+        Dim work = Path.Combine(home, Paths.TempMark & id & If(arc.Kind = ArchiveKind.Rar, ".rar", If(arc.Kind = ArchiveKind.Zip, ".zip", ".7z")))
+        Dim tool = _tools(arc.Kind)
+        Dim full = Function(rel As String) If(res.Prefix = "", rel, res.Prefix & "\" & rel)
+
+        Dim puts = plan.Where(Function(p) p.What <> Act.Delete).Select(Function(p) p.Item).ToList()
+        Dim dels = plan.Where(Function(p) p.What = Act.Delete).Select(Function(p) p.Item).ToList()
+        ' With "save identical files as references" one entry points to another. RAR doesn't notice when the other one changes,
+        ' and the pointing file would silently get the wrong contents. Such sources stay as they are.
+        Dim leaving As New HashSet(Of String)(puts.Concat(dels).Where(Function(i) i.InRar IsNot Nothing).Select(Function(i) i.InRar.Rel), StringComparer.OrdinalIgnoreCase)
+        Dim needed As New HashSet(Of String)(arc.Entries.Where(Function(e) e.Target <> "" AndAlso Not leaving.Contains(e.Rel)).Select(Function(e) e.Target), StringComparer.OrdinalIgnoreCase)
+        For Each i In puts.Concat(dels).Where(Function(x) Not x.IsDir AndAlso x.InRar IsNot Nothing AndAlso needed.Contains(x.InRar.Rel)).ToList()
+            puts.Remove(i) : dels.Remove(i)
+            rep.Problems.Add(i.Rel & T(": έμεινε ως έχει, γιατί ένα άλλο αρχείο μέσα στο ¤ στηρίζεται σε αυτό", ": was left as it is, because another file in the ¤ depends on it"))
+        Next
+        If puts.Count + dels.Count = 0 Then Return
+        ' "d folder" would also delete what is inside it, so a folder goes only when nothing in it stays.
+        Dim gone As New HashSet(Of String)(dels.Select(Function(d) full(d.InRar.Rel.Substring(If(res.Prefix = "", 0, res.Prefix.Length + 1)))), StringComparer.OrdinalIgnoreCase)
+        Dim keepDirs As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+        For Each n In arc.Entries.Where(Function(e) Not gone.Contains(e.Rel)).Select(Function(e) e.Rel).Concat(puts.Select(Function(i) full(i.Rel)))
+            Dim p = Paths.ParentOf(n)
+            While p <> "" AndAlso keepDirs.Add(p) : p = Paths.ParentOf(p) : End While
+        Next
+        dels = dels.Where(Function(d) Not (d.IsDir AndAlso keepDirs.Contains(full(d.Rel)))).ToList()
+        gone = New HashSet(Of String)(dels.Select(Function(d) d.InRar.Rel), StringComparer.OrdinalIgnoreCase)
+        ' ZIP and 7z often don't name a folder, only the files in it. When its last file goes, the empty folder must be named.
+        If arc.Kind <> ArchiveKind.Rar Then
+            puts.AddRange(res.Items.Where(Function(i) i.IsDir AndAlso i.State = ItemState.Same AndAlso i.InRar Is Nothing AndAlso i.InFolder IsNot Nothing AndAlso Not keepDirs.Contains(full(i.Rel))))
+        End If
+        If puts.Count = 0 AndAlso arc.Entries.All(Function(e) gone.Contains(e.Rel)) Then
+            Throw New SyncException(T("Έτσι θα άδειαζε όλο το ¤. Δεν πείραξα τίποτα.",
+                                      "This would empty the whole ¤. Nothing was touched."))
+        End If
+        NeedSpace(home, If(arc.Exists, New FileInfo(arc.FilePath).Length, 0L) + puts.Sum(Function(i) i.InFolder.Size))
+
+        Dim how = PackingOf(arc, res.Folder, res.Items, level)
+        Dim meter As New JobMeter(StagesOf(arc, how.Level, If(puts.Count > 0, puts.Sum(Function(i) i.InFolder.Size), -1), dels.Count > 0, testAfter), _book, report)
+        Try
+            CheckPassword(tool, arc, password, ct)
+            If arc.Exists Then
+                meter.Begin("copy", T("Ετοιμάζω αντίγραφο του αρχείου ¤…", "Making a copy of the ¤ file…"))
+                CopyFile(arc.FilePath, work, ct, Sub(p) meter.Advance(p))
+            End If
+            If puts.Count > 0 Then
+                meter.Begin(arc.Kind.ToString() & how.Level, T("Γράφω στο ¤…", "Writing to the ¤…"))
+                Dim r = tool.Add(work, res.Folder, puts.Select(Function(i) i.InFolder.Rel).ToList(), res.Prefix, password, how, ct, Sub(p) meter.Advance(p))
+                If r.Failed Then Throw New SyncException(T("Το πρόγραμμα συμπίεσης σταμάτησε. Το ¤ σου δεν άλλαξε", "The compression program stopped. Your ¤ was not changed") & tool.Explain(r))
+            End If
+            If dels.Count > 0 AndAlso File.Exists(work) Then
+                meter.Begin("delete", T("Διαγράφω από το ¤…", "Deleting from the ¤…"))
+                Dim r = tool.Delete(work, dels.Select(Function(d) d.InRar.Rel).ToList(), password, ct, Sub(p) meter.Advance(p))
+                If r.Failed Then Throw New SyncException(T("Το πρόγραμμα συμπίεσης σταμάτησε στη διαγραφή. Το ¤ σου δεν άλλαξε", "The compression program stopped while deleting. Your ¤ was not changed") & tool.Explain(r))
+            End If
+            ' Only a level that is certain is written down, not a guess about somebody else's ZIP.
+            If arc.Kind = ArchiveKind.Zip AndAlso puts.Count > 0 AndAlso (how.Known OrElse Not arc.Exists) AndAlso File.Exists(work) Then ZipNote.Write(work, ZipNote.Read(work), how.Level)
+            If Not File.Exists(work) Then Throw New SyncException(T("Δεν μπόρεσα να διαβάσω κανένα από τα αρχεία. Το ¤ δεν άλλαξε.", "None of the files could be read. The ¤ was not changed."))
+            If testAfter Then
+                meter.Begin("test" & arc.Kind.ToString(), T("Δοκιμάζω το νέο ¤…", "Testing the new ¤…"))
+                Dim r = tool.Test(work, "", password, ct, Sub(p) meter.Advance(p))
+                If r.Failed OrElse r.Code <> 0 Then Throw New SyncException(T("Το νέο ¤ δεν πέρασε τη δοκιμή. Κράτησα το παλιό όπως ήταν", "The new ¤ failed the test. The old one was kept as it was") & tool.Explain(r))
+            End If
+
+            meter.Begin("check", T("Επιβεβαιώνω…", "Checking the result…"))
+            Dim now = tool.List(work, password, ct)
+            meter.Finish()
+            Dim have As New Dictionary(Of String, Entry)(StringComparer.OrdinalIgnoreCase), dirs As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+            For Each e In now.Entries
+                have(e.Rel) = e
+                Dim p = If(e.IsDir, e.Rel, Paths.ParentOf(e.Rel))
+                While p <> "" AndAlso dirs.Add(p) : p = Paths.ParentOf(p) : End While
+            Next
+            Dim touched As New HashSet(Of String)(puts.Select(Function(i) full(i.Rel)), StringComparer.OrdinalIgnoreCase)
+            For Each e In arc.Entries
+                Dim n As Entry = Nothing
+                If gone.Contains(e.Rel) OrElse touched.Contains(e.Rel) Then Continue For
+                If Not have.TryGetValue(e.Rel, n) OrElse n.Size <> e.Size Then
+                    Throw New SyncException(T($"Στο νέο ¤ λείπει το «{e.Rel}», που δεν έπρεπε να πειραχτεί. Κράτησα το παλιό όπως ήταν.",
+                                              $"""{e.Rel}"" is missing from the new ¤ and should not have been touched. The old one was kept as it was."))
+                End If
+            Next
+            For Each i In puts
+                Dim n As Entry = Nothing
+                If i.IsDir Then
+                    ' 7-Zip names only empty folders. One with nothing ticked in it is simply not there.
+                    If arc.Kind = ArchiveKind.Rar AndAlso Not dirs.Contains(full(i.Rel)) Then rep.Problems.Add(i.Rel & T(": δεν μπήκε στο ¤", ": was not added to the ¤"))
+                ElseIf have.TryGetValue(full(i.Rel), n) AndAlso ((n.Size = i.InFolder.Size AndAlso SameTime(i.InFolder, n))) Then
+                    If i.InRar Is Nothing Then rep.Added += 1 Else rep.Replaced += 1
+                Else
+                    rep.Problems.Add(i.Rel & T(": δεν διαβαζόταν, ίσως είναι ανοιχτό σε άλλο πρόγραμμα", ": could not be read, maybe it is open in another program"))
+                End If
+            Next
+            For Each d In dels
+                If have.ContainsKey(d.InRar.Rel) Then rep.Problems.Add(d.Rel & T(": δεν διαγράφηκε", ": was not deleted")) Else If Not d.IsDir Then rep.Deleted += 1
+            Next
+            If rep.Added + rep.Replaced + rep.Deleted = 0 AndAlso rep.Problems.Count > 0 Then Return
+
+            ct.ThrowIfCancellationRequested()
+            SwapIn(arc, work, rep.Problems)
+        Finally
+            For Each f In Directory.GetFiles(home, Path.GetFileNameWithoutExtension(work) & "*") : TryDelete(f) : Next ' 7-Zip can leave its own .tmp
+        End Try
+    End Sub
+
+    ''' <summary>Puts the finished copy in the place of the archive; the old one goes to the Recycle Bin.</summary>
+    Private Sub SwapIn(arc As ArchiveInfo, work As String, problems As List(Of String))
+        If ArchiveTool.StampOf(arc.FilePath) <> arc.Stamp Then Throw Changed(Path.GetFileName(arc.FilePath))
+        If Not arc.Exists Then
+            File.Move(work, arc.FilePath)
+            Return
+        End If
+        Dim old = Path.Combine(Path.GetDirectoryName(arc.FilePath), Path.GetFileNameWithoutExtension(arc.FilePath) & " (" & T("πριν τις ", "before ") & Date.Now.ToString("yyyy-MM-dd HH-mm-ss") & ")" & Path.GetExtension(arc.FilePath))
+        Try
+            File.Move(arc.FilePath, old)
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+            Throw New SyncException(T("Το ¤ είναι ανοιχτό σε άλλο πρόγραμμα (π.χ. στο WinRAR ή στο 7-Zip) και δεν άλλαξε. Κλείσε το και ξαναδοκίμασε.",
+                                      "The ¤ is open in another program (e.g. WinRAR or 7-Zip) and was not changed. Close it and try again."))
+        End Try
+        Try
+            File.Move(work, arc.FilePath)
+        Catch
+            File.Move(old, arc.FilePath)
+            Throw
+        End Try
+        _recycle({old})
+        If File.Exists(old) Then problems.Add(T("Το παλιό ¤ έμεινε δίπλα στο νέο: ", "The old ¤ was left next to the new one: ") & Path.GetFileName(old))
+    End Sub
+
+    ' ---------------------------------------------------------------- everything again
+
+    ''' <summary>Unpacks the whole archive and packs it again with another level. The old one is replaced only if the new one holds the same files.</summary>
+    Public Function Recompress(arc As ArchiveInfo, level As Integer, password As String, ct As CancellationToken,
+                               report As Action(Of ProgressInfo)) As (OldSize As Long, NewSize As Long, Problems As List(Of String))
+        If Not arc.Exists Then Throw New SyncException(T("Το αρχείο ¤ δεν υπάρχει ακόμα.", "The ¤ file does not exist yet."))
+        If arc.ReadOnlyReason <> "" Then Throw New SyncException(arc.ReadOnlyReason)
+        If arc.AnyEncrypted AndAlso password = "" Then Throw New PasswordNeededException(False)
+        If Not arc.AnyEncrypted Then password = ""
+        If ArchiveTool.StampOf(arc.FilePath) <> arc.Stamp Then Throw Changed(Path.GetFileName(arc.FilePath))
+        Dim odd = arc.Entries.FirstOrDefault(Function(e) e.IsSpecial OrElse Not Paths.IsSafe(e.Rel))
+        If odd IsNot Nothing Then
+            Throw New SyncException(T($"Το ¤ έχει μέσα κάτι που δεν μπορεί να ξαναγραφτεί ίδιο ({odd.Rel}). Δεν πείραξα τίποτα.",
+                                      $"The ¤ holds something that can't be written again the same way ({odd.Rel}). Nothing was touched."))
+        End If
+        If arc.Entries.GroupBy(Function(e) e.Rel, StringComparer.OrdinalIgnoreCase).Any(Function(g) g.Count() > 1) Then
+            Throw New SyncException(T("Το ¤ έχει αρχεία με το ίδιο όνομα και άλλα κεφαλαία, που στα Windows δεν χωράνε μαζί. Δεν πείραξα τίποτα.",
+                                      "The ¤ has files whose names differ only in capitals, which Windows can't keep together. Nothing was touched."))
+        End If
+        Dim tool = _tools(arc.Kind), home = Path.GetDirectoryName(arc.FilePath), oldSize = New FileInfo(arc.FilePath).Length
+        Dim id = Guid.NewGuid().ToString("N").Substring(0, 8), problems As New List(Of String)
+        Dim work = Path.Combine(home, Paths.TempMark & id & If(arc.Kind = ArchiveKind.Rar, ".rar", If(arc.Kind = ArchiveKind.Zip, ".zip", ".7z")))
+        Dim stage = Path.Combine(home, Paths.TempMark & id & "-files")
+        Dim files = arc.Entries.Where(Function(e) Not e.IsDir).ToList(), bytes = files.Sum(Function(e) e.Size)
+        If files.Count = 0 Then Throw New SyncException(T("Το ¤ δεν έχει αρχεία μέσα.", "There are no files in the ¤."))
+        NeedSpace(home, bytes + oldSize)
+        Dim how = PackingOf(arc, "", New List(Of CompareItem), level)
+        how.Solid = arc.IsSolid : how.Recovery = arc.HasRecovery : how.CommentFrom = arc.FilePath
+        Dim meter As New JobMeter(RecompressStages(arc, how.Level), _book, report)
+        Try
+            CheckPassword(tool, arc, password, ct)
+            Directory.CreateDirectory(stage)
+            File.SetAttributes(stage, FileAttributes.Hidden Or FileAttributes.Directory)
+            meter.Begin("unpack" & arc.Kind.ToString(), T("Αποσυμπιέζω…", "Unpacking…"))
+            Dim r = tool.Extract(arc.FilePath, files.Select(Function(e) e.Rel).ToList(), stage, password, ct, Sub(p) meter.Advance(p))
+            If r.BadPassword Then Throw New PasswordNeededException(True)
+            For Each e In files
+                Dim f As New FileInfo(Paths.Under(stage, e.Rel))
+                If Not f.Exists OrElse f.Length <> e.Size Then
+                    Throw New SyncException(T($"Το «{e.Rel}» δεν βγήκε σωστά από το ¤, ίσως είναι χαλασμένο εκεί. Δεν πείραξα τίποτα.",
+                                              $"""{e.Rel}"" did not come out of the ¤ correctly, maybe it is damaged there. Nothing was touched."))
+                End If
+            Next
+            Dim dirs = arc.Entries.Where(Function(e) e.IsDir).OrderByDescending(Function(e) e.Rel.Length).ToList()
+            For Each d In dirs : Directory.CreateDirectory(Paths.Under(stage, d.Rel)) : Next
+            For Each d In dirs
+                If d.TimeUtc.Year > 1980 Then Directory.SetLastWriteTimeUtc(Paths.Under(stage, d.Rel), d.TimeUtc)
+            Next
+            meter.Begin(arc.Kind.ToString() & how.Level, T("Συμπιέζω από την αρχή…", "Compressing again…"))
+            r = tool.Add(work, stage, arc.Entries.Select(Function(e) e.Rel).ToList(), "", password, how, ct, Sub(p) meter.Advance(p))
+            If r.Failed OrElse Not File.Exists(work) Then Throw New SyncException(T("Το πρόγραμμα συμπίεσης σταμάτησε. Το ¤ σου δεν άλλαξε", "The compression program stopped. Your ¤ was not changed") & tool.Explain(r))
+            If arc.Kind = ArchiveKind.Zip Then ZipNote.Write(work, ZipNote.Read(arc.FilePath), how.Level)
+            meter.Begin("test" & arc.Kind.ToString(), T("Δοκιμάζω το νέο ¤…", "Testing the new ¤…"))
+            r = tool.Test(work, "", password, ct, Sub(p) meter.Advance(p))
+            If r.Failed OrElse r.Code <> 0 Then Throw New SyncException(T("Το νέο ¤ δεν πέρασε τη δοκιμή. Κράτησα το παλιό όπως ήταν", "The new ¤ failed the test. The old one was kept as it was") & tool.Explain(r))
+            meter.Begin("check", T("Επιβεβαιώνω…", "Checking the result…"))
+            Dim have = tool.List(work, password, ct).Entries.Where(Function(e) Not e.IsDir).ToDictionary(Function(e) e.Rel, StringComparer.OrdinalIgnoreCase)
+            meter.Finish()
+            For Each e In files
+                Dim n As Entry = Nothing
+                If Not have.TryGetValue(e.Rel, n) OrElse n.Size <> e.Size OrElse (n.Crc.HasValue AndAlso e.Crc.HasValue AndAlso n.Crc.Value <> e.Crc.Value) Then
+                    Throw New SyncException(T($"Το «{e.Rel}» δεν βγήκε ίδιο στο νέο ¤. Κράτησα το παλιό όπως ήταν.", $"""{e.Rel}"" is not the same in the new ¤. The old one was kept as it was."))
+                End If
+            Next
+            ct.ThrowIfCancellationRequested()
+            Dim newSize = New FileInfo(work).Length
+            SwapIn(arc, work, problems)
+            Return (oldSize, newSize, problems)
+        Finally
+            For Each f In Directory.GetFiles(home, Path.GetFileNameWithoutExtension(work) & "*") : TryDelete(f) : Next
+            RemoveFolder(stage, problems)
+        End Try
+    End Function
+
+    Private Shared Function RecompressStages(arc As ArchiveInfo, level As Integer) As List(Of Stage)
+        Dim bytes = arc.Entries.Sum(Function(e) e.Size)
+        Return New List(Of Stage) From {New Stage("unpack" & arc.Kind.ToString(), bytes), New Stage(arc.Kind.ToString() & level, bytes), New Stage("test" & arc.Kind.ToString(), bytes), New Stage("check", 0)}
+    End Function
+
+    Public Function ForecastRecompress(arc As ArchiveInfo, level As Integer) As (Seconds As Double, Rough As Boolean)
+        Dim s = RecompressStages(arc, level)
+        Return (JobMeter.Total(s, _book), s.Any(Function(x) x.Bytes > 20 * 1048576 AndAlso Not _book.Knows(x.Key)))
+    End Function
+
+    Private Shared Sub RemoveFolder(folder As String, problems As List(Of String))
+        For attempt = 1 To 8 ' an antivirus may still hold a file for a moment
+            Try
+                If Directory.Exists(folder) Then
+                    For Each f In Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories) : File.SetAttributes(f, FileAttributes.Normal) : Next
+                    Directory.Delete(folder, True)
+                End If
+                Exit For
+            Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+                If attempt < 8 Then Thread.Sleep(150) : Continue For
+                problems.Add(T("Έμεινε ένας προσωρινός φάκελος: ", "A temporary folder was left: ") & Path.GetFileName(folder))
+            End Try
+        Next
+    End Sub
+
+    ''' <summary>Everything is unpacked to a side folder first; the user's files change only after that worked.</summary>
+    Private Sub ToFolder(res As CompareResult, plan As List(Of (Item As CompareItem, What As Act)), password As String,
+                         ct As CancellationToken, report As Action(Of ProgressInfo), rep As SyncReport)
+        Dim arc = res.Archive
+        If arc.AnyEncrypted AndAlso password = "" Then Throw New PasswordNeededException(False)
+        If Not arc.AnyEncrypted Then password = ""
+        Dim puts = plan.Where(Function(p) p.What <> Act.Delete).Select(Function(p) p.Item).ToList()
+        Dim dels = plan.Where(Function(p) p.What = Act.Delete).Select(Function(p) p.Item).ToList()
+        Dim files = puts.Where(Function(i) Not i.IsDir).ToList()
+        Dim id = Guid.NewGuid().ToString("N").Substring(0, 8)
+        Dim stage = Path.Combine(res.Folder, Paths.TempMark & id), tool = _tools(arc.Kind)
+        Dim meter As New JobMeter({New Stage("unpack" & arc.Kind.ToString(), UnpackBytes(arc, files))}, _book, report)
+        NeedSpace(res.Folder, files.Sum(Function(i) i.InRar.Size))
+        Try
+            Dim ready As New List(Of CompareItem)
+            If files.Count > 0 Then
+                Directory.CreateDirectory(stage)
+                File.SetAttributes(stage, FileAttributes.Hidden Or FileAttributes.Directory)
+                meter.Begin("unpack" & arc.Kind.ToString(), T("Αποσυμπιέζω…", "Unpacking…"))
+                Dim r = tool.Extract(arc.FilePath, files.Select(Function(i) i.InRar.Rel).ToList(), stage, password, ct, Sub(p) meter.Advance(p))
+                If r.BadPassword Then Throw New PasswordNeededException(True)
+                If r.Failed Then
+                    Throw New SyncException(T("Το πρόγραμμα συμπίεσης σταμάτησε. Ο φάκελός σου δεν άλλαξε", "The compression program stopped. Your folder was not changed") & tool.Explain(r))
+                End If
+                For Each i In files
+                    Dim f As New FileInfo(Paths.Under(stage, i.InRar.Rel))
+                    If f.Exists AndAlso f.Length = i.InRar.Size Then
+                        ready.Add(i)
+                    Else
+                        rep.Problems.Add(i.Rel & T(": δεν βγήκε από το ¤, ίσως είναι χαλασμένο εκεί", ": did not come out of the ¤, maybe it is damaged there"))
+                    End If
+                Next
+            End If
+            ct.ThrowIfCancellationRequested()
+            meter.Finish()
+            report(New ProgressInfo With {.Text = T("Ενημερώνω τον φάκελο…", "Updating the folder…")})
+            ' From here on there is no cancelling: the rest is quick and should not stop half way.
+            Dim olds = ready.Where(Function(i) i.InFolder IsNot Nothing).Concat(dels.Where(Function(d) Not d.IsDir)).
+                Select(Function(i) Paths.Under(res.Folder, i.InFolder.Rel)).ToList()
+            If olds.Count > 0 Then _recycle(olds)
+            For Each d In puts.Where(Function(i) i.IsDir)
+                Try
+                    Directory.CreateDirectory(Paths.Under(res.Folder, d.Rel))
+                Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+                    rep.Problems.Add(d.Rel & ": " & ex.Message)
+                End Try
+            Next
+            For Each i In ready
+                Dim target = Paths.Under(res.Folder, If(i.InFolder?.Rel, i.Rel))
+                Try
+                    If File.Exists(target) Then
+                        rep.Problems.Add(i.Rel & T(": το παλιό αρχείο δεν έφυγε, ίσως είναι ανοιχτό σε άλλο πρόγραμμα", ": the old file could not be removed, maybe it is open in another program"))
+                        Continue For
+                    End If
+                    Directory.CreateDirectory(Path.GetDirectoryName(target))
+                    File.Move(Paths.Under(stage, i.InRar.Rel), target)
+                    If i.InFolder Is Nothing Then rep.Added += 1 Else rep.Replaced += 1
+                Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+                    rep.Problems.Add(i.Rel & ": " & ex.Message)
+                End Try
+            Next
+            For Each d In dels.OrderByDescending(Function(x) x.Rel.Length)
+                Dim target = Paths.Under(res.Folder, d.Rel)
+                If d.IsDir Then
+                    Try
+                        If Directory.Exists(target) AndAlso Not Directory.EnumerateFileSystemEntries(target).Any() Then Directory.Delete(target)
+                    Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+                        rep.Problems.Add(d.Rel & ": " & ex.Message)
+                    End Try
+                ElseIf File.Exists(target) Then
+                    rep.Problems.Add(d.Rel & T(": δεν διαγράφηκε", ": was not deleted"))
+                Else
+                    rep.Deleted += 1
+                End If
+            Next
+        Finally
+            RemoveFolder(stage, rep.Problems)
+        End Try
+    End Sub
+
+    Private Shared Sub CopyFile(src As String, dst As String, ct As CancellationToken, onPercent As Action(Of Integer))
+        Try
+            Using a As New FileStream(src, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.SequentialScan),
+                  b As New FileStream(dst, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1)
+                Dim buf(4 * 1024 * 1024 - 1) As Byte, done = 0L, total = Math.Max(1L, a.Length)
+                Do
+                    ct.ThrowIfCancellationRequested()
+                    Dim n = a.Read(buf, 0, buf.Length)
+                    If n = 0 Then Exit Do
+                    b.Write(buf, 0, n)
+                    done += n
+                    onPercent(CInt(done * 100 \ total))
+                Loop
+            End Using
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+            Throw New SyncException(T("Δεν μπορώ να γράψω δίπλα στο ¤: ", "Can't write next to the ¤: ") & ex.Message)
+        End Try
+    End Sub
+End Class
+
+Public Module Fmt
+    Public Function About(seconds As Double) As String
+        Return If(seconds < 5, "", T("περίπου ", "about ")) & Time(seconds)
+    End Function
+
+    Public Function Time(seconds As Double) As String
+        If seconds < 5 Then Return T("λίγα δευτερόλεπτα", "a few seconds")
+        If seconds <= 55 Then Return Math.Ceiling(seconds / 5) * 5 & T(" δευτ.", " sec")
+        Dim all = CLng(Math.Ceiling(seconds / 10)) * 10
+        Dim h = all \ 3600, m = (all \ 60) Mod 60, rest = all Mod 60
+        If h > 0 Then Return h & T(" ώρ. ", " h ") & m & T(" λεπ.", " min")
+        Return m & T(" λεπ.", " min") & If(m < 10 AndAlso rest > 0, " " & rest & T(" δευτ.", " sec"), "")
+    End Function
+
+    ''' <summary>02:05 or 1:02:05</summary>
+    Public Function Clock(seconds As Long) As String
+        Return If(seconds >= 3600, (seconds \ 3600) & ":", "") & ((seconds \ 60) Mod 60).ToString("00") & ":" & (seconds Mod 60).ToString("00")
+    End Function
+
+    Public Function Size(n As Long) As String
+        If n < 1024 Then Return n & " B"
+        Dim u = {"KB", "MB", "GB", "TB"}, v = n / 1024.0, i = 0
+        While v >= 1000 AndAlso i < 3 : v /= 1024 : i += 1 : End While
+        Return v.ToString(If(v < 10, "0.0", "0"), Globalization.CultureInfo.GetCultureInfo(If(Lang.Greek, "el-GR", "en-US"))) & " " & u(i)
+    End Function
+End Module

@@ -1,3 +1,22 @@
+<img src="docs/icon.png" width="96" alt="">
+
 # PackTwin
 
-Keeps a folder and a RAR, ZIP or 7z file the same. The first version is on its way.
+Portable Windows app (VB.NET, .NET 10) that compares a folder with a RAR, ZIP or 7z file and brings one side up to date with the other.
+
+- Folder → archive or archive → folder, with a tick for every file and an optional "delete what is not on the other side".
+- Compares size and date, and the checksum when only the date differs. A full check of the contents is optional.
+- Works on a copy: your archive or files change only after the new version is ready and checked. What is replaced goes to the Recycle Bin.
+- Keeps the compression of the archive when the archive says what it is, or uses the one you choose.
+- One progress bar for the whole job, with the time left. It learns the speed of the computer.
+- Password-protected archives. Archives in parts and locked RARs can only be copied to the folder.
+- Greek and English.
+- Compresses the whole archive again with another level, if you ask for it. In a ZIP the level is written in its comment.
+
+**[Download](https://github.com/polemarxos/PackTwin/releases/latest)**: `PackTwin-win-x64.zip` (portable, unzip and run) or `PackTwin-Setup-x.y.z.exe`. Windows 10/11 x64. It updates itself.
+
+![PackTwin](docs/window.png)
+
+Nothing else to install. The first time it is needed, 7-Zip (7-zip.org) is downloaded to the `tools` folder next to the app. For RAR files it uses the WinRAR of the computer; if there is none, it asks and downloads WinRAR's Rar.exe from rarlab.com. WinRAR is trial software and needs a licence after 40 days. The versions and their SHA-256 are fixed in `PackTwin/Core/ToolStore.vb`.
+
+Build: `dotnet build PackTwin`. Tests need `rar` and `7zz` (`RAR_EXE`, `SEVEN_EXE`): `dotnet test tests/PackTwin.Tests`.

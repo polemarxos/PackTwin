@@ -1,0 +1,68 @@
+name: Self-update test
+
+# Builds an old version (0.9.0), lets it update itself to the newest release and checks what is left in the folder.
+# Then installs the released Setup, starts it and removes it.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Old version
+        shell: pwsh
+        run: |
+          dotnet publish PackTwin/PackTwin.vbproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:Version=0.9.0 -o old
+          if ($LASTEXITCODE -ne 0) { throw 'publish failed' }
+          New-Item -ItemType Directory old/tools | Out-Null
+          '' | Set-Content old/tools/marker.txt
+      - name: Update
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $want = (gh api repos/${{ github.repository }}/releases/latest --jq .tag_name)
+          "before: $((Get-Item old\PackTwin.exe).VersionInfo.FileVersion), newest: $want"
+          $p = Start-Process old\PackTwin.exe -ArgumentList '--update-now' -PassThru
+          $null = $p.Handle
+          if (-not $p.WaitForExit(180000)) { throw 'update did not finish' }
+          "exit code $($p.ExitCode)"
+          Start-Sleep 12
+          Get-ChildItem old | Format-Table Name, Length
+          $now = (Get-Item old\PackTwin.exe).VersionInfo.FileVersion
+          "after: $now"
+          if (-not $now.StartsWith($want)) { throw 'the exe was not updated' }
+          if (!(Test-Path old\tools\marker.txt)) { throw 'the tools folder was lost' }
+          $run = Get-Process PackTwin -ErrorAction SilentlyContinue
+          if (-not $run) { throw 'the new version did not start' }
+          $run | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+          Start-Sleep 5
+          foreach ($x in 'PackTwin.exe.old', 'update.new') { if (Test-Path "old\$x") { throw "$x was left behind" } }
+          'self-update works'
+      - name: Setup
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download -R ${{ github.repository }} -p 'PackTwin-Setup-*.exe' -D setup
+          $s = Get-Item setup\*.exe
+          Start-Process $s -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER' -Wait
+          $dir = "$env:LOCALAPPDATA\Programs\PackTwin"
+          if (!(Test-Path "$dir\PackTwin.exe")) { throw 'not installed' }
+          $p = Start-Process "$dir\PackTwin.exe" -PassThru
+          Start-Sleep 8
+          if ($p.HasExited) { throw 'closed by itself' }
+          $p.CloseMainWindow() | Out-Null
+          Start-Sleep 4
+          Start-Process (Get-Item "$dir\unins*.exe") -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
+          Start-Sleep 3
+          if (Test-Path "$dir\PackTwin.exe") { throw 'not removed' }
+          'installer works'
