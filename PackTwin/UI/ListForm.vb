@@ -194,9 +194,9 @@ Public Class ListForm
                                               Dim j = _s.Jobs(e.RowIndex)
                                               Select Case e.ColumnIndex
                                                   Case 0 : e.Value = j.Checked
-                                                  Case 1 : e.Value = If(j.Folder = "", T("(διάλεξε φάκελο)", "(choose a folder)"), j.Folder)
+                                                  Case 1 : e.Value = If(j.Folder = "", T("(διάλεξε φάκελο)", "(choose a folder)"), Shown(j.Folder))
                                                   Case 2 : e.Value = If(j.ToArchive, "→", "←")
-                                                  Case 3 : e.Value = If(j.Archive = "", T("(διάλεξε αρχείο)", "(choose an archive)"), j.Archive)
+                                                  Case 3 : e.Value = If(j.Archive = "", T("(διάλεξε αρχείο)", "(choose an archive)"), Shown(j.Archive))
                                                   Case 4 : e.Value = j.DeleteExtra
                                                   Case 5 : e.Value = If(j.Status = JobStatus.Fresh, T("Δεν έχει συγκριθεί", "Not compared yet"), j.Message)
                                               End Select
@@ -214,7 +214,7 @@ Public Class ListForm
                                              End If
                                              e.CellStyle.ForeColor = c : e.CellStyle.SelectionForeColor = c
                                          End Sub
-        AddHandler _grid.CellToolTipTextNeeded, Sub(o, e) If e.RowIndex >= 0 AndAlso e.RowIndex < _s.Jobs.Count AndAlso {1, 3, 5}.Contains(e.ColumnIndex) Then e.ToolTipText = CStr(_grid(e.ColumnIndex, e.RowIndex).Value)
+        AddHandler _grid.CellToolTipTextNeeded, Sub(o, e) If e.RowIndex >= 0 AndAlso e.RowIndex < _s.Jobs.Count AndAlso {1, 3, 5}.Contains(e.ColumnIndex) Then e.ToolTipText = If(e.ColumnIndex = 1, _s.Jobs(e.RowIndex).Folder, If(e.ColumnIndex = 3, _s.Jobs(e.RowIndex).Archive, _s.Jobs(e.RowIndex).Message))
         AddHandler _grid.CellClick, Sub(o, e)
                                         If e.RowIndex < 0 OrElse e.RowIndex >= _s.Jobs.Count OrElse _cts IsNot Nothing Then Return
                                         Dim j = _s.Jobs(e.RowIndex)
@@ -234,6 +234,12 @@ Public Class ListForm
                                       If e.KeyCode = Keys.Enter Then EditJob() : e.Handled = True
                                   End Sub
     End Sub
+
+    ''' <summary>The name first: in a narrow column the end of a long path would be cut off.</summary>
+    Private Shared Function Shown(file As String) As String
+        Dim name1 = Path.GetFileName(file)
+        Return If(name1 = "", file, name1 & "   (" & Path.GetDirectoryName(file) & ")")
+    End Function
 
     Private Function Selected() As List(Of Job)
         Return _grid.SelectedRows.Cast(Of DataGridViewRow).Select(Function(r) r.Index).Where(Function(i) i < _s.Jobs.Count).OrderBy(Function(i) i).Select(Function(i) _s.Jobs(i)).ToList()
