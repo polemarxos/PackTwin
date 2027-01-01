@@ -25,7 +25,7 @@ Public Class SpeedBook
     Private Shared Function FirstGuess(key As String) As Double
         Select Case key
             Case "copy" : Return 400
-            Case "delete", "check", "Rar0", "Zip0", "SevenZip0" : Return 300
+            Case "delete", "check", "Rar0", "Zip0", "SevenZip0", "Omni0" : Return 300
             Case "Rar1" : Return 100
             Case "Rar2" : Return 50
             Case "Rar3" : Return 35
@@ -40,6 +40,10 @@ Public Class SpeedBook
             Case "SevenZip3" : Return 20
             Case "SevenZip4" : Return 14
             Case "SevenZip5" : Return 10
+            Case "Omni1", "Omni2" : Return 8
+            Case "Omni3", "Omni4" : Return 4
+            Case "Omni5" : Return 2
+            Case "unpackOmni", "testOmni" : Return 15
             Case Else : Return 150 ' unpacking, testing
         End Select
     End Function

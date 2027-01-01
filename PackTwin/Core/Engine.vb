@@ -90,7 +90,7 @@ Public Class Engine
         Dim res As New CompareResult With {.Folder = folder}
         report(New ProgressInfo With {.Text = T("Διαβάζω το ¤…", "Reading the ¤…")})
         Dim kind = ArchiveTool.KindOf(archive)
-        If Not kind.HasValue Then Throw New SyncException(T("Αυτό το αρχείο δεν είναι RAR, ZIP ή 7z.", "This file is not a RAR, ZIP or 7z."))
+        If Not kind.HasValue Then Throw New SyncException(T("Αυτό το αρχείο δεν είναι RAR, ZIP, 7z ή .omni.", "This file is not a RAR, ZIP, 7z or .omni."))
         res.Archive = If(File.Exists(archive), _tools(kind.Value).List(archive, password, ct),
                          New ArchiveInfo With {.FilePath = archive, .Stamp = "-", .Kind = kind.Value})
         If archive.EndsWith(".001", StringComparison.Ordinal) Then res.Archive.IsVolume = True
@@ -145,6 +145,10 @@ Public Class Engine
 
         Dim both = items.Values.Where(Function(i) i.State = ItemState.Same AndAlso Not i.IsDir AndAlso i.InRar IsNot Nothing).ToList()
         Dim toHash As New List(Of CompareItem)
+        If checkContents AndAlso res.Archive.Exists Then
+            _tools(res.Archive.Kind).FillSums(res.Archive, both.Where(Function(i) i.InFolder.Size = i.InRar.Size AndAlso Not i.InRar.Crc.HasValue).Select(Function(i) i.InRar).ToList(), password, ct,
+                                              Sub(n) report(New ProgressInfo With {.Text = T("Διαβάζω τα περιεχόμενα του ¤…", "Reading the contents of the ¤…"), .Percent = n}))
+        End If
         For Each it In both
             it.State = ByDate(it)
             If it.InFolder.Size <> it.InRar.Size Then
@@ -305,6 +309,7 @@ Public Class Engine
         End If
         p.Method = If(packed.Where(Function(e) e.Method <> "").GroupBy(Function(e) e.Method).OrderByDescending(Function(g) g.Sum(Function(e) e.Size)).FirstOrDefault()?.Key, "")
         If files.Count > 0 Then p.DictBytes = files.Max(Function(e) e.DictBytes)
+        If arc.Kind = ArchiveKind.Omni AndAlso Not p.Known Then p.Level = 2 ' the engine's own usual level: the next ones also take long to unpack
         If level >= 0 Then p.Level = level : p.Known = True
         Return p
     End Function
@@ -364,6 +369,14 @@ Public Class Engine
                            mayStartAnew As Boolean) As (Fresh As List(Of CompareItem), Stages As List(Of Stage), TestEverything As Boolean)
         Dim arc = res.Archive, key = arc.Kind.ToString() & level, test = "test" & arc.Kind.ToString()
         Dim size = If(arc.Exists, New FileInfo(arc.FilePath).Length, 0L), putBytes = puts.Sum(Function(i) i.InFolder.Size)
+        If _tools(arc.Kind).InOnePass Then
+            Dim one As New List(Of Stage)
+            If arc.Exists AndAlso copies Then one.Add(New Stage("copy", size))
+            one.Add(New Stage(key, putBytes, size))
+            If testAll Then one.Add(New Stage(test, arc.Entries.Sum(Function(e) e.Size) + putBytes))
+            one.Add(New Stage("check", 0))
+            Return (Nothing, one, testAll)
+        End If
         Dim forPuts = Repack(arc, puts), forDels = Repack(arc, dels), list As New List(Of Stage)
         ' Only what was compressed now needs a test. The rest was carried over as it was.
         Dim everything = testAll OrElse Not arc.Exists OrElse forPuts + forDels > 0
@@ -409,7 +422,7 @@ Public Class Engine
         If password <> "" AndAlso arc.Exists AndAlso Not arc.AnyEncrypted Then password = ""
         Dim home = Path.GetDirectoryName(arc.FilePath)
         Dim id = Guid.NewGuid().ToString("N").Substring(0, 8)
-        Dim work = Path.Combine(home, Paths.TempMark & id & If(arc.Kind = ArchiveKind.Rar, ".rar", If(arc.Kind = ArchiveKind.Zip, ".zip", ".7z")))
+        Dim work = Path.Combine(home, Paths.TempMark & id & ArchiveTool.EndingOf(arc.Kind))
         Dim tool = _tools(arc.Kind)
         Dim full = Function(rel As String) If(res.Prefix = "", rel, res.Prefix & "\" & rel)
 
@@ -459,7 +472,7 @@ Public Class Engine
             Dim putBytes = puts.Sum(Function(i) i.InFolder.Size), size = If(arc.Exists, New FileInfo(arc.FilePath).Length, 0L)
             ' Each program writes a whole new file before it lets go of the one it had.
             NeedSpace(home, putBytes + size * If(way.Fresh IsNot Nothing OrElse (linked AndAlso (puts.Count = 0 OrElse dels.Count = 0)), 1, 2))
-            If way.Fresh Is Nothing AndAlso Not linked Then way = Route(res, puts, dels, how.Level, testAll, True, False)
+            If way.Fresh Is Nothing AndAlso arc.Exists AndAlso Not linked Then way = Route(res, puts, dels, how.Level, testAll, True, False)
             Dim meter As New JobMeter(way.Stages, _book, report)
             If way.Fresh IsNot Nothing Then
                 how.Solid = True : how.Recovery = arc.HasRecovery : how.CommentFrom = arc.FilePath
@@ -471,12 +484,13 @@ Public Class Engine
                 meter.Begin("copy", T("Ετοιμάζω αντίγραφο του αρχείου ¤…", "Making a copy of the ¤ file…"))
                 CopyFile(arc.FilePath, work, ct, Sub(p) meter.Advance(p))
             End If
-            If puts.Count > 0 AndAlso way.Fresh Is Nothing Then
+            how.Remove = If(tool.InOnePass, dels.Select(Function(d) d.InRar.Rel).ToList(), New List(Of String))
+            If puts.Count + how.Remove.Count > 0 AndAlso way.Fresh Is Nothing Then
                 meter.Begin(arc.Kind.ToString() & how.Level, T("Γράφω στο ¤…", "Writing to the ¤…"))
                 Dim r = tool.Add(work, res.Folder, puts.Select(Function(i) i.InFolder.Rel).ToList(), res.Prefix, password, how, ct, Sub(p) meter.Advance(p))
                 If r.Failed Then Throw New SyncException(T("Το πρόγραμμα συμπίεσης σταμάτησε. Το ¤ σου δεν άλλαξε", "The compression program stopped. Your ¤ was not changed") & tool.Explain(r))
             End If
-            If dels.Count > 0 AndAlso way.Fresh Is Nothing AndAlso File.Exists(work) Then
+            If dels.Count > how.Remove.Count AndAlso way.Fresh Is Nothing AndAlso File.Exists(work) Then
                 meter.Begin(If(Repack(arc, dels) > 0, arc.Kind.ToString() & how.Level, "delete"), T("Διαγράφω από το ¤…", "Deleting from the ¤…"))
                 Dim r = tool.Delete(work, dels.Select(Function(d) d.InRar.Rel).ToList(), password, ct, Sub(p) meter.Advance(p))
                 If r.Failed Then Throw New SyncException(T("Το πρόγραμμα συμπίεσης σταμάτησε στη διαγραφή. Το ¤ σου δεν άλλαξε", "The compression program stopped while deleting. Your ¤ was not changed") & tool.Explain(r))
@@ -488,7 +502,7 @@ Public Class Engine
             Dim now = tool.List(work, password, ct)
             Dim written As New HashSet(Of String)(puts.Where(Function(i) Not i.IsDir).Select(Function(i) full(i.Rel)), StringComparer.OrdinalIgnoreCase)
             Dim names = now.Entries.Where(Function(e) Not e.IsDir AndAlso written.Contains(e.Rel)).Select(Function(e) e.Rel).ToList()
-            If way.TestEverything OrElse names.Count > 0 Then
+            If way.TestEverything OrElse (names.Count > 0 AndAlso Not tool.InOnePass) Then
                 meter.Begin("test" & arc.Kind.ToString(), T("Δοκιμάζω το νέο ¤…", "Testing the new ¤…"))
                 Dim r = tool.Test(work, If(way.TestEverything, Nothing, names), password, ct, Sub(p) meter.Advance(p))
                 If r.Failed OrElse r.Code <> 0 Then Throw New SyncException(T("Το νέο ¤ δεν πέρασε τη δοκιμή. Κράτησα το παλιό όπως ήταν", "The new ¤ failed the test. The old one was kept as it was") & tool.Explain(r))
@@ -566,7 +580,7 @@ Public Class Engine
     Public Function TestArchive(file As String, password As String, ct As CancellationToken, report As Action(Of ProgressInfo)) As Integer
         If Not IO.File.Exists(file) Then Throw New SyncException(T("Το αρχείο ¤ δεν υπάρχει ακόμα.", "The ¤ file does not exist yet."))
         Dim kind = ArchiveTool.KindOf(file)
-        If Not kind.HasValue Then Throw New SyncException(T("Αυτό το αρχείο δεν είναι RAR, ZIP ή 7z.", "This file is not a RAR, ZIP or 7z."))
+        If Not kind.HasValue Then Throw New SyncException(T("Αυτό το αρχείο δεν είναι RAR, ZIP, 7z ή .omni.", "This file is not a RAR, ZIP, 7z or .omni."))
         Lang.ArchiveName = ArchiveTool.KindName(kind)
         Dim tool = _tools(kind.Value), arc = tool.List(file, password, ct)
         If arc.AnyEncrypted AndAlso password = "" Then Throw New PasswordNeededException(False)
@@ -601,7 +615,7 @@ Public Class Engine
         End If
         Dim tool = _tools(arc.Kind), home = Path.GetDirectoryName(arc.FilePath), oldSize = New FileInfo(arc.FilePath).Length
         Dim id = Guid.NewGuid().ToString("N").Substring(0, 8), problems As New List(Of String)
-        Dim work = Path.Combine(home, Paths.TempMark & id & If(arc.Kind = ArchiveKind.Rar, ".rar", If(arc.Kind = ArchiveKind.Zip, ".zip", ".7z")))
+        Dim work = Path.Combine(home, Paths.TempMark & id & ArchiveTool.EndingOf(arc.Kind))
         Dim stage = Path.Combine(home, Paths.TempMark & id & "-files")
         Dim files = arc.Entries.Where(Function(e) Not e.IsDir).ToList(), bytes = files.Sum(Function(e) e.Size)
         If files.Count = 0 Then Throw New SyncException(T("Το ¤ δεν έχει αρχεία μέσα.", "There are no files in the ¤."))

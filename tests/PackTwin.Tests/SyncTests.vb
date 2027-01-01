@@ -12,12 +12,12 @@ Public MustInherit Class SyncTests
 
     Protected Sub New(k As ArchiveKind)
         Kind = k
-        _f = Path.Combine(_root, "Φωτογραφίες") : _a = Path.Combine(_root, "test" & {".rar", ".zip", ".7z"}(k))
+        _f = Path.Combine(_root, "Φωτογραφίες") : _a = Path.Combine(_root, "test" & ArchiveTool.EndingOf(k))
         Directory.CreateDirectory(_f)
         Dim exe = If(Environment.GetEnvironmentVariable("RAR_EXE"), "/usr/bin/rar")
         _raw = New RarTool(exe, If(Environment.GetEnvironmentVariable("RAR_LISTER"), exe))
         _seven = If(Environment.GetEnvironmentVariable("SEVEN_EXE"), "/usr/bin/7zz")
-        _tool = If(k = ArchiveKind.Rar, DirectCast(_raw, ArchiveTool), New SevenTool(_seven))
+        _tool = If(k = ArchiveKind.Rar, DirectCast(_raw, ArchiveTool), If(k = ArchiveKind.Omni, DirectCast(New OmniTool(Environment.GetEnvironmentVariable("OMNI_ENGINE")), ArchiveTool), New SevenTool(_seven)))
         _e = New Engine(Function(any) _tool, Sub(l)
                                    For Each x In l
                                        _bin.Add(Path.GetFileName(x)) : File.SetAttributes(x, FileAttributes.Normal) : File.Delete(x)
@@ -48,6 +48,14 @@ Public MustInherit Class SyncTests
     End Function
     Protected Function RarCmd(dir As String, ParamArray args As String()) As Integer
         If Kind = ArchiveKind.Rar Then Return _raw.Run(_raw.Exe, dir, args, "", CancellationToken.None).Code
+        If Kind = ArchiveKind.Omni Then
+            Dim pw = If(args.FirstOrDefault(Function(x) x.StartsWith("-p") OrElse x.StartsWith("-hp")), ""), plain = args.Skip(1).Where(Function(x) Not x.StartsWith("-")).ToList()
+            pw = If(pw.StartsWith("-hp"), pw.Substring(3), If(pw = "", "", pw.Substring(2)))
+            If args(0) = "t" Then Return _tool.Test(plain(0), Nothing, pw, CancellationToken.None, Nothing).Code
+            Dim names = plain.Skip(1).SelectMany(Function(x) If(Directory.Exists(Path.Combine(dir, x)), Directory.GetFileSystemEntries(Path.Combine(dir, x), "*", SearchOption.AllDirectories), {Path.Combine(dir, x)})).
+                Select(Function(x) Path.GetRelativePath(dir, x).Replace("/"c, "\"c)).ToList()
+            Return _tool.Add(plain(0), dir, names, "", pw, New Packing With {.Level = 2}, CancellationToken.None, Nothing).Code
+        End If
         ' The same command in 7-Zip's words.
         Dim a = args.Where(Function(x) x <> "-idq" AndAlso x <> "-r").Select(Function(x) If(x.StartsWith("-hp"), "-p" & x.Substring(3), x)).ToList()
         If args.Any(Function(x) x.StartsWith("-hp")) Then a.Insert(1, "-mhe=on")
@@ -141,11 +149,13 @@ Public MustInherit Class SyncTests
         Go(Direction.FolderToRar, False)
         Put("a.txt", "abc", 60) : Put("b.txt", "xyz")
         Dim c = Cmp()
-        Assert.Equal(ItemState.Same, StateOf(c, "a.txt")) : Assert.Equal(ItemState.Same, StateOf(c, "b.txt"))
+        Assert.Equal(If(Kind = ArchiveKind.Omni, ItemState.NewerFolder, ItemState.Same), StateOf(c, "a.txt")) : Assert.Equal(ItemState.Same, StateOf(c, "b.txt"))
+        Assert.Equal(ItemState.Same, StateOf(Cmp(deep:=True), "a.txt"))
         Assert.Equal(ItemState.Differs, StateOf(Cmp(deep:=True), "b.txt"))
     End Sub
 
     <Theory> <InlineData("-p", "κωδικός 1!")> <InlineData("-hp", "κωδικός 1!")> <InlineData("-hp", "пароль ж 密")> <InlineData("-p", "abc 12!$")> <InlineData("-hp", "x""y")> Public Sub Passwords(sw As String, pw As String)
+        If Kind = ArchiveKind.Omni AndAlso sw = "-p" Then Return ' a password always hides the names too
         If Kind = ArchiveKind.Zip AndAlso (sw = "-hp" OrElse pw.Any(Function(ch) AscW(ch) > 126)) Then Return
         If pw.Contains("""") AndAlso (Kind = ArchiveKind.SevenZip OrElse OperatingSystem.IsWindows()) Then Return ' the test's own command line can't carry it
         Put("a.txt", "1")
@@ -331,25 +341,30 @@ Public MustInherit Class SyncTests
         change()
         Dim said As New HashSet(Of String)
         Dim c = Cmp(pw)
-        Assert.Equal(Kind <> ArchiveKind.Zip, c.Archive.IsSolid)
+        Assert.Equal(Solid, c.Archive.IsSolid)
         Dim r = _e.Sync(c, Direction.FolderToRar, del, pw, False, CancellationToken.None, Sub(p) said.Add(p.Text))
         Assert.Empty(r.Problems) : Assert.Equal(1, r.Added) : Assert.Equal(1, r.Replaced) : Assert.Equal(If(del, 1, 0), r.Deleted)
         Assert.Single(_bin)
         Return said
     End Function
+    Private ReadOnly Property Solid As Boolean
+        Get
+            Return Kind = ArchiveKind.Rar OrElse Kind = ArchiveKind.SevenZip
+        End Get
+    End Property
     Private Shared Function StartedAnew(said As HashSet(Of String)) As Boolean
         Return said.Any(Function(t1) t1.StartsWith("Συμπιέζω από την αρχή", StringComparison.Ordinal) OrElse t1.StartsWith("Compressing from the start", StringComparison.Ordinal))
     End Function
 
     <Fact> Public Sub Solid_IsCompressedOnceNotTwice()
         Dim said = SolidSync(Sub() Return)
-        Assert.Equal(Kind <> ArchiveKind.Zip, StartedAnew(said))
-        Assert.Equal(Kind <> ArchiveKind.Zip, Cmp().Archive.IsSolid)
+        Assert.Equal(Solid, StartedAnew(said))
+        Assert.Equal(Solid, Cmp().Archive.IsSolid)
         AllSame()
     End Sub
 
     <Fact> Public Sub Solid_WithPassword()
-        Assert.Equal(Kind <> ArchiveKind.Zip, StartedAnew(SolidSync(Sub() Return, pw:="pw1")))
+        Assert.Equal(Solid, StartedAnew(SolidSync(Sub() Return, pw:="pw1")))
         Assert.All(Cmp("pw1").Archive.Entries.Where(Function(e) Not e.IsDir), Sub(e) Assert.True(e.Encrypted))
         AllSame("pw1")
     End Sub
@@ -422,7 +437,7 @@ Public MustInherit Class SyncTests
             _e.Sync(Cmp(), Direction.FolderToRar, False, "", True, CancellationToken.None, Sub(p) Return, wanted)
             Dim c = Cmp(), how = Engine.PackingOf(c.Archive, _f, c.Items, -1)
             If Kind <> ArchiveKind.SevenZip OrElse wanted = 0 Then
-                Assert.True(how.Known) : Assert.Equal(wanted, how.Level)
+                Assert.True(how.Known) : Assert.Equal(If(Kind = ArchiveKind.Omni AndAlso wanted = 1, 2, wanted), how.Level)
             Else
                 Assert.False(how.Known) : Assert.Equal(3, how.Level)
             End If
@@ -536,6 +551,47 @@ Public Class SevenZipTests
         File.Delete(Path.Combine(_f, "big.bin"))
         c = AnyCompare(_a & ".002")
         Assert.Equal(1, _e.Sync(c, Direction.RarToFolder, False, "", True, CancellationToken.None, Sub(p) Return).Added)
+    End Sub
+End Class
+
+Public Class OmniTests
+    Inherits SyncTests
+    Public Sub New()
+        MyBase.New(ArchiveKind.Omni)
+    End Sub
+
+    <Fact> Public Sub RecoveryCommentAndLevel_AreKept()
+        File.WriteAllLines(Path.Combine(_f, "big.txt"), Enumerable.Range(1, 60000).Select(Function(i) i.ToString())) : Put("old.txt", "x")
+        Dim o = OmniEngine.Defaults() : o.Recovery = 5 : o.Level = OmniEngine.Level.Normal
+        OmniEngine.Pack(_a, Directory.GetFiles(_f).Select(Function(x) (x, Path.GetFileName(x))), o, New OmniEngine.Job)
+        Using a As New OmniEngine.Archive(_a) : a.SetComment("Σχόλιο", New OmniEngine.Job) : End Using
+        Dim check = Sub(level As OmniEngine.Level)
+                        Using a As New OmniEngine.Archive(_a)
+                            Assert.Equal("Σχόλιο", a.Comment) : Assert.Equal(5, a.Recovery) : Assert.Equal(level, a.Level.Value)
+                        End Using
+                    End Sub
+        Put("new.txt", "n") : File.Delete(Path.Combine(_f, "old.txt"))
+        Dim r = Go(Direction.FolderToRar, True)
+        Assert.Empty(r.Problems) : Assert.Equal((1, 1), (r.Added, r.Deleted)) : AllSame() : check(OmniEngine.Level.Normal)
+        _e.Recompress(Cmp().Archive, 5, "", CancellationToken.None, Sub(p) Return)
+        AllSame() : check(OmniEngine.Level.Best)
+    End Sub
+
+    <Fact> Public Sub NewArchive_TakesTheUsualLevel()
+        Put("a.txt", "1") : Go(Direction.FolderToRar, False)
+        Using a As New OmniEngine.Archive(_a) : Assert.Equal(OmniEngine.Level.Fast, a.Level.Value) : End Using
+    End Sub
+
+    <Fact> Public Sub FileThatCantBeRead_KeepsTheOldOne()
+        If Not OperatingSystem.IsWindows() Then Return
+        Put("a.txt", "1") : Put("b.txt", "2") : Go(Direction.FolderToRar, False)
+        Put("a.txt", "11", 5) : Put("b.txt", "22", 5)
+        Using New FileStream(Path.Combine(_f, "a.txt"), FileMode.Open, FileAccess.ReadWrite, FileShare.None)
+            Dim r = Go(Direction.FolderToRar, False)
+            Assert.Equal(1, r.Replaced) : Assert.Single(r.Problems)
+        End Using
+        Dim c = Cmp()
+        Assert.Equal(1L, c.Archive.Entries.Single(Function(e) e.Rel = "a.txt").Size) : Assert.Equal(ItemState.Same, StateOf(c, "b.txt"))
     End Sub
 End Class
 

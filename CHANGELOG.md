@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0
+
+- **OmniArchiver's .omni files:** compare, synchronize both ways, test and compress again, like RAR, ZIP and 7z. Password, recovery record, comment and level stay as they are.
+- OmniArchiver does not have to be installed. Its engine (1.3 MB) is downloaded to the `tools` folder the first time it is needed.
+- Files are added, replaced and deleted in one pass, and the engine checks every block while it writes it.
+- The .omni format is experimental and may still change: keep the original files too. The levels above Fast also take long to unpack, so a new .omni is made with Fast unless you choose another level.
+- An .omni holds no readable checksums. So a file whose date alone is different counts as changed, unless "Compare the contents too" is on in Settings.
+
 ## 1.2.1
 
 - Much faster for "solid" archives (most 7z files, and RAR files made with the solid option). They were compressed again twice, once for the files that go in and once for those that go out. Now it happens once.

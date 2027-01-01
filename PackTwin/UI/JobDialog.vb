@@ -14,7 +14,7 @@ Public Class JobDialog
 
     Public Shared ReadOnly Property ArchiveFilter As String
         Get
-            Return "RAR, ZIP, 7z|*.rar;*.zip;*.7z;*.cbr;*.cbz;*.cb7;*.7z.001;*.zip.001|" & T("Όλα", "All") & "|*.*"
+            Return "RAR, ZIP, 7z, OMNI|*.rar;*.zip;*.7z;*.omni;*.cbr;*.cbz;*.cb7;*.7z.001;*.zip.001|" & T("Όλα", "All") & "|*.*"
         End Get
     End Property
 

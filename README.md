@@ -2,7 +2,7 @@
 
 # PackTwin
 
-Portable Windows app (VB.NET, .NET 10) that compares a folder with a RAR, ZIP or 7z file and brings one side up to date with the other.
+Portable Windows app (VB.NET, .NET 10) that compares a folder with a RAR, ZIP, 7z or .omni file and brings one side up to date with the other.
 
 - A list of folders with their archives, one or many, all done in one go.
 - Test: checks the finished archives for damage with one button.
@@ -27,8 +27,9 @@ Nothing else to install. The first time it is needed, 7-Zip (7-zip.org) is downl
 | Archive | When a file is changed or deleted |
 |---|---|
 | RAR without "solid", ZIP | Only the changes are written: quick |
+| .omni (OmniArchiver) | Only the blocks concerned are compressed again |
 | RAR with "solid", most 7z | Everything is compressed again: about as long as making the archive anew |
 
 In a solid archive all files are compressed as one piece. That makes it smaller, but nothing inside can change on its own. Only adding new files is quick. For big folders that change often, a RAR without "solid" or a ZIP is the better choice.
 
-Build: `dotnet build PackTwin`. Tests need `rar` and `7zz` (`RAR_EXE`, `SEVEN_EXE`): `dotnet test tests/PackTwin.Tests`.
+Build: `dotnet build PackTwin`. Tests need `rar` and `7zz` (`RAR_EXE`, `SEVEN_EXE`): `dotnet test tests/PackTwin.Tests`. The tests of .omni run only on Windows and need OmniArchiver's `engine.dll` (`OMNI_ENGINE`).

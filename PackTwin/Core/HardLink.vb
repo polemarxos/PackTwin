@@ -2,7 +2,7 @@ Imports System.IO
 Imports System.Runtime.InteropServices
 
 ''' <summary>
-''' A second name for the same file: made at once and without using space. 7-Zip and Rar.exe never write into an archive, they
+''' A second name for the same file: made at once and without using space. 7-Zip, Rar.exe and the .omni engine never write into an archive, they
 ''' make a new file and put it under the name they were given. So they can work on the second name and the real archive stays as it is.
 ''' </summary>
 Public Module HardLink

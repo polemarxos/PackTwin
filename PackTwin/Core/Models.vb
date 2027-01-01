@@ -54,6 +54,7 @@ Public Enum ArchiveKind
     Rar
     Zip
     SevenZip
+    Omni
 End Enum
 
 Public Class ArchiveInfo

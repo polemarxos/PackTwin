@@ -26,6 +26,8 @@ Public Class Packing
     Public Property Solid As Boolean
     Public Property Recovery As Boolean
     Public Property CommentFrom As String = ""
+    ''' <summary>Names to take out in the same pass, for a tool that can (InOnePass).</summary>
+    Public Property Remove As IReadOnlyList(Of String) = Array.Empty(Of String)()
 End Class
 
 ''' <summary>A command line program that reads and changes archives.</summary>
@@ -37,10 +39,14 @@ Public MustInherit Class ArchiveTool
     Public MustOverride Function Delete(archive As String, names As IReadOnlyList(Of String), password As String, ct As CancellationToken, onPercent As Action(Of Integer)) As ToolRun
     Public MustOverride Function Extract(archive As String, names As IReadOnlyList(Of String), dest As String, password As String,
                                          ct As CancellationToken, onPercent As Action(Of Integer)) As ToolRun
-    ''' <param name="only">One file, or "" for all.</param>
     ''' <param name="only">Names inside the archive, or Nothing for everything.</param>
     Public MustOverride Function Test(archive As String, only As IReadOnlyList(Of String), password As String, ct As CancellationToken, onPercent As Action(Of Integer)) As ToolRun
     Public MustOverride Function Explain(r As ToolRun) As String
+    ''' <summary>True when Add also takes out Packing.Remove, and checks by itself what it writes.</summary>
+    Public Overridable ReadOnly Property InOnePass As Boolean = False
+    ''' <summary>Only for archives whose list has no checksums: works them out from the contents.</summary>
+    Public Overridable Sub FillSums(arc As ArchiveInfo, entries As IReadOnlyList(Of Entry), password As String, ct As CancellationToken, onPercent As Action(Of Integer))
+    End Sub
 
     Public Shared Function StampOf(file As String) As String
         Dim f As New FileInfo(file)
@@ -56,6 +62,7 @@ Public MustInherit Class ArchiveTool
                 If n >= 6 AndAlso b(0) = &H37 AndAlso b(1) = &H7A AndAlso b(2) = &HBC AndAlso b(3) = &HAF Then Return ArchiveKind.SevenZip
                 If n >= 7 AndAlso b(0) = &H52 AndAlso b(1) = &H61 AndAlso b(2) = &H72 AndAlso b(3) = &H21 Then Return ArchiveKind.Rar
                 If n >= 4 AndAlso b(0) = &H50 AndAlso b(1) = &H4B AndAlso (b(2) = 3 OrElse b(2) = 5 OrElse b(2) = 7) Then Return ArchiveKind.Zip
+                If n >= 4 AndAlso b(0) = &H4F AndAlso b(1) = &H4D AndAlso b(2) = &H4E AndAlso b(3) = &H49 Then Return ArchiveKind.Omni
             End Using
             Return Nothing
         End If
@@ -67,13 +74,17 @@ Public MustInherit Class ArchiveTool
             Case ".rar", ".cbr" : Return ArchiveKind.Rar
             Case ".zip", ".cbz" : Return ArchiveKind.Zip
             Case ".7z", ".cb7" : Return ArchiveKind.SevenZip
+            Case ".omni" : Return ArchiveKind.Omni
         End Select
         Return Nothing
     End Function
 
     Public Shared Function KindName(k As ArchiveKind?) As String
         If Not k.HasValue Then Return ""
-        Return If(k.Value = ArchiveKind.Rar, "RAR", If(k.Value = ArchiveKind.Zip, "ZIP", "7z"))
+        Return {"RAR", "ZIP", "7z", "OMNI"}(k.Value)
+    End Function
+    Public Shared Function EndingOf(k As ArchiveKind) As String
+        Return {".rar", ".zip", ".7z", ".omni"}(k)
     End Function
 
     ''' <summary>Writes the names to a list file, runs work with it, removes it.</summary>

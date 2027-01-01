@@ -16,6 +16,9 @@ Public Class ToolStore
     Private Shared ReadOnly Seven As (Url As String, Hash As String) = (SevenBase & "7z2607-x64.exe", "8e060d5a418d7f546bfe731676c8eccf7955f529f17b15a33bf4059200c37e49")
     Private Shared ReadOnly WinRarFile As (Url As String, Hash As String) = ("https://www.rarlab.com/rar/winrar-x64-730.exe", "fd96b506f92e06f5875734f7804ac8352058b892e547f6809f5c9946b83730b5")
 
+    ''' <summary>The engine of .omni from OmniArchiver's own repository, version 0.6.0. OmniEngine.vb belongs to it: change both together.</summary>
+    Private Shared ReadOnly OmniFile As (Url As String, Hash As String) = ("https://raw.githubusercontent.com/polemarxos/OmniArchiver/842d7dc1ed04073b1a299a228bfec240645db3b8/installer/bin/engine.dll", "1963307cdb9eed87bfc3b1fdf19b565f64932eba2a5fe92888afc1a129da72a9")
+
     Public Sub New(folder As String)
         Me.Folder = folder
     End Sub
@@ -66,6 +69,31 @@ Public Class ToolStore
                End Sub)
     End Sub
 
+    Public ReadOnly Property OmniDll As String
+        Get
+            Return Path.Combine(Folder, "omni", "engine.dll")
+        End Get
+    End Property
+
+    ''' <summary>The format still changes, so an engine of another version is replaced.</summary>
+    Public Sub GetOmni(ct As CancellationToken, report As Action(Of ProgressInfo))
+        If _omniChecked Then Return
+        If Not File.Exists(OmniDll) OrElse HashOf(OmniDll) <> OmniFile.Hash Then
+            InTemp(Sub(tmp)
+                       Dim out = Path.Combine(tmp, "out")
+                       Directory.CreateDirectory(out)
+                       Download(OmniFile, Path.Combine(out, "engine.dll"), T("τη μηχανή του OmniArchiver", "OmniArchiver's engine"), ct, report)
+                       Install(out, Path.Combine(Folder, "omni"))
+                   End Sub)
+        End If
+        _omniChecked = True
+    End Sub
+    Private _omniChecked As Boolean
+
+    Private Shared Function HashOf(file As String) As String
+        Using fs = IO.File.OpenRead(file) : Return Convert.ToHexStringLower(SHA256.HashData(fs)) : End Using
+    End Function
+
     Private Sub InTemp(work As Action(Of String))
         Dim tmp = Path.Combine(Folder, ".download-" & Guid.NewGuid().ToString("N").Substring(0, 8))
         Try
@@ -102,7 +130,7 @@ Public Class ToolStore
     End Sub
 
     Private Shared Sub Download(what As (Url As String, Hash As String), target As String, name As String, ct As CancellationToken, report As Action(Of ProgressInfo))
-        Dim text = T("Κατεβάζω το ", "Downloading ") & name & "…", problem = ""
+        Dim text = T("Κατεβάζω: ", "Downloading ") & name & "…", problem = ""
         For attempt = 1 To 3
             Try
                 Using http As New HttpClient() With {.Timeout = TimeSpan.FromSeconds(60)}
@@ -123,9 +151,7 @@ Public Class ToolStore
                         End Using
                     End Using
                 End Using
-                Using fs = File.OpenRead(target)
-                    If Convert.ToHexStringLower(SHA256.HashData(fs)) = what.Hash Then Return
-                End Using
+                If HashOf(target) = what.Hash Then Return
                 problem = T("το αρχείο δεν είναι αυτό που περίμενα", "the file is not the expected one")
             Catch ex As OperationCanceledException When ct.IsCancellationRequested
                 Throw
@@ -135,6 +161,6 @@ Public Class ToolStore
             ct.WaitHandle.WaitOne(1500 * attempt)
             ct.ThrowIfCancellationRequested()
         Next
-        Throw New SyncException(T($"Δεν κατέβηκε το {name} ({problem}). Έλεγξε τη σύνδεση στο Internet και ξαναδοκίμασε.", $"{name} could not be downloaded ({problem}). Check the Internet connection and try again."))
+        Throw New SyncException(T($"Δεν κατέβηκε: {name} ({problem}). Έλεγξε τη σύνδεση στο Internet και ξαναδοκίμασε.", $"{name} could not be downloaded ({problem}). Check the Internet connection and try again."))
     End Sub
 End Class

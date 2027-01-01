@@ -9,7 +9,7 @@ Public Class MainForm
     Inherits Form
 
     Private ReadOnly _s As Settings, _runner As JobRunner, _engine As Engine, _store As ToolStore, _book As SpeedBook
-    Private _rarTool As RarTool
+    Private _rarTool As RarTool, _omniTool As OmniTool
     Private _cts As CancellationTokenSource, _last As ProgressInfo, _lastAt As Long, _start As Long, _filling As Boolean
     Private WithEvents _clock As New System.Windows.Forms.Timer With {.Interval = 500}
     Private _shown As New List(Of (Job As Job, Item As CompareItem))
@@ -470,6 +470,10 @@ Public Class MainForm
     End Function
 
     Private Function ToolFor(kind As ArchiveKind) As ArchiveTool
+        If kind = ArchiveKind.Omni Then
+            If _omniTool Is Nothing Then _omniTool = New OmniTool(_store.OmniDll)
+            Return _omniTool
+        End If
         If kind <> ArchiveKind.Rar Then Return New SevenTool(_store.SevenExe)
         If _rarTool Is Nothing Then _rarTool = RarTool.Create(RarPath(), Path.Combine(_store.Folder, "rar-list"))
         Return _rarTool
@@ -562,7 +566,7 @@ Public Class MainForm
     ''' <summary>Gets the programs these archives need first, if they are not there yet.</summary>
     Private Async Function RunWithTools(jobs As IReadOnlyList(Of Job), work As Action(Of CancellationToken, Action(Of ProgressInfo))) As Task(Of Boolean)
         Dim kinds = jobs.Select(Function(j) ArchiveTool.KindByName(j.Archive)).Where(Function(k) k.HasValue).Select(Function(k) k.Value).Distinct().ToList()
-        ' A file with another ending can still be any of the three.
+        ' A file with another ending can still be any of them.
         For Each j In jobs.Where(Function(x) File.Exists(x.Archive))
             Try
                 Dim k = ArchiveTool.KindOf(j.Archive)
@@ -572,8 +576,9 @@ Public Class MainForm
         Next
         If kinds.Contains(ArchiveKind.Rar) AndAlso Not RarAllowed(ArchiveKind.Rar) Then Return False
         Return Await Run(Sub(ct, p)
-                               If kinds.Any(Function(k) k <> ArchiveKind.Rar) Then _store.GetSeven(ct, p)
+                               If kinds.Any(Function(k) k = ArchiveKind.Zip OrElse k = ArchiveKind.SevenZip) Then _store.GetSeven(ct, p)
                                If kinds.Contains(ArchiveKind.Rar) AndAlso RarPath() = "" Then _store.GetRar(ct, p)
+                               If kinds.Contains(ArchiveKind.Omni) Then _store.GetOmni(ct, p)
                                work(ct, p)
                            End Sub)
     End Function
@@ -607,6 +612,9 @@ Public Class MainForm
         If jobs.Any(Function(j) j.ToArchive AndAlso j.Result.Archive.IsSolid AndAlso j.Plan.Replaces + j.Plan.Deletes > 0) Then
             lines.Add((T("Solid αρχείο: για να αλλάξει ή να διαγραφεί κάτι, συμπιέζονται πάλι και τα υπόλοιπα, γι' αυτό αργεί: ", "Solid archive: to change or delete something, the rest is compressed again too, so it takes longer: ") &
                        Names(jobs, Function(p) If(jobs.Any(Function(j) j.Plan Is p AndAlso j.ToArchive AndAlso j.Result.Archive.IsSolid), p.Replaces + p.Deletes, 0)), False))
+        End If
+        If jobs.Any(Function(j) j.ToArchive AndAlso j.Result.Archive.Kind = ArchiveKind.Omni) Then
+            lines.Add((T("Το .omni είναι δοκιμαστικό και η μορφή του μπορεί ακόμα να αλλάξει. Κράτα και τα αρχικά αρχεία.", "The .omni format is experimental and may still change. Keep the original files too."), False))
         End If
         lines.Add((T("Χρόνος: ", "Time: ") & Fmt.About(sum.Seconds), False))
         If jobs.All(Function(j) RecycleBin.Has(If(j.ToArchive, j.Archive, j.Folder))) Then
@@ -717,7 +725,7 @@ Public Class MainForm
                     End Sub
         Try
             Directory.CreateDirectory(out)
-            For Each kind In {".7z", ".zip", ".rar"}
+            For Each kind In {".7z", ".zip", ".rar", ".omni"}
                 clean()
                 Dim folder = Path.Combine(root, T("Έγγραφα", "Documents")), arc = folder & kind, sub1 = Path.Combine(folder, T("Συνταγές", "Recipes"))
                 Directory.CreateDirectory(sub1)
@@ -836,6 +844,7 @@ Public Module Program
         Dim store = ToolStore.Locate(AppContext.BaseDirectory, Path.GetTempPath())
         Try
             store.GetRar(CancellationToken.None, Sub(p) Return)
+            store.GetOmni(CancellationToken.None, Sub(p) Return)
             Return 0
         Catch ex As SyncException
             File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "get-tools.txt"), ex.Message)

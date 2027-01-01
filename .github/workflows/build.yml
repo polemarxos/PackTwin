@@ -82,6 +82,7 @@ jobs:
         run: |
           $env:RAR_EXE = "$PWD\test\tools\winrar\Rar.exe"
           $env:SEVEN_EXE = "$PWD\test\tools\7zip\7z.exe"
+          $env:OMNI_ENGINE = "$PWD\test\tools\omni\engine.dll"
           dotnet test tests/PackTwin.Tests/PackTwin.Tests.vbproj -c Release
           if ($LASTEXITCODE -ne 0) { throw 'tests failed' }
 

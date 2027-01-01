@@ -52,23 +52,23 @@ Public Class Job
         If Not Directory.Exists(Folder) Then Return T("Ο φάκελος δεν υπάρχει", "The folder does not exist")
         If Directory.Exists(Archive) Then Return T("Χρειάζεται αρχείο, όχι φάκελος", "An archive is needed, not a folder")
         If Not File.Exists(Archive) Then
-            If Not ArchiveTool.KindByName(Archive).HasValue Then Return T("Το όνομα πρέπει να τελειώνει σε .rar, .zip ή .7z", "The name must end in .rar, .zip or .7z")
+            If Not ArchiveTool.KindByName(Archive).HasValue Then Return T("Το όνομα πρέπει να τελειώνει σε .rar, .zip, .7z ή .omni", "The name must end in .rar, .zip, .7z or .omni")
             If Not ToArchive Then Return T("Το συμπιεσμένο αρχείο δεν υπάρχει", "The archive does not exist")
         End If
         Return ""
     End Function
 
-    Private Shared ReadOnly Endings As String() = {".rar", ".zip", ".7z"}
+    Private Shared ReadOnly Endings As String() = {".rar", ".zip", ".7z", ".omni"}
 
     ''' <summary>D:\Photos.zip goes with D:\Photos, if there is one.</summary>
     Public Shared Function FromArchive(archive As String) As Job
         archive = Engine.FirstVolume(archive)
-        Dim name = System.Text.RegularExpressions.Regex.Replace(Path.GetFileName(archive), "(\.part\d+)?\.(rar|zip|7z|cbr|cbz|cb7)(\.\d{3})?$", "", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+        Dim name = System.Text.RegularExpressions.Regex.Replace(Path.GetFileName(archive), "(\.part\d+)?\.(rar|zip|7z|omni|cbr|cbz|cb7)(\.\d{3})?$", "", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
         Dim folder = Path.Combine(If(Path.GetDirectoryName(archive), ""), name)
         Return New Job With {.Archive = archive, .Folder = If(Directory.Exists(folder), folder, "")}
     End Function
 
-    ''' <summary>D:\Photos goes with D:\Photos.rar, .zip or .7z next to it; if there is none, a new ZIP.</summary>
+    ''' <summary>D:\Photos goes with D:\Photos.rar, .zip, .7z or .omni next to it; if there is none, a new ZIP.</summary>
     Public Shared Function FromFolder(folder As String) As Job
         folder = Path.TrimEndingDirectorySeparator(folder)
         If Path.GetFileName(folder) = "" Then Return New Job With {.Folder = folder} ' a whole drive has no name
