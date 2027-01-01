@@ -2,6 +2,9 @@ Imports System.IO
 Imports System.Threading
 Imports Xunit
 
+' One at a time, like the app: a Rar.exe started by another test would inherit the files the .omni engine has open and keep them locked.
+<Assembly: CollectionBehavior(DisableTestParallelization:=True)>
+
 ''' <summary>Real runs with a real rar. RAR_EXE says which one (default: /usr/bin/rar).</summary>
 Public MustInherit Class SyncTests
     Implements IDisposable
