@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.1
+
+- The time is worked out anew, before and during the work. It now depends on your processor, on how many files there are and on what they are: photos, videos and other packed files take another time than documents.
+- It learns from every job on your computer. Until it has done a job of that kind, it says that the time is a rough guess.
+- With several lines, the time of the lines still to come is corrected after each one, and the percent follows the time.
+- While a percent takes long, the time left no longer runs down to nothing.
+- For .omni the time left comes from OmniArchiver's engine itself.
+- Putting thousands of small files from a RAR into a folder starts much quicker.
+
 ## 1.3.0
 
 - **OmniArchiver's .omni files:** compare, synchronize both ways, test and compress again, like RAR, ZIP and 7z. Password, recovery record, comment and level stay as they are.
