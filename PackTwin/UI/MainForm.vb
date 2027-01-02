@@ -440,7 +440,7 @@ Public Class MainForm
         If fresh Then
             _status.Text = T("Πρώτα η σύγκριση, για να δεις τι θα αλλάξει.", "First compare, to see what will change.")
         ElseIf sum.Any Then
-            _status.Text = T("Θα γίνουν: ", "To do: ") & sum.Text() & "  ·  " & T("χρόνος: ", "time: ") & Fmt.About(sum.Seconds)
+            _status.Text = T("Θα γίνουν: ", "To do: ") & sum.Text() & "  ·  " & T("χρόνος: ", "time: ") & Fmt.About(sum.Seconds) & Guessed(sum.Rough)
         Else
             _status.Text = If(on1.Count = 0, "", If(on1.All(Function(j) j.Status = JobStatus.Same OrElse j.Status = JobStatus.Done), T("Όλα εντάξει.", "Everything is up to date."), T("Δεν υπάρχει κάτι να γίνει.", "There is nothing to do.")))
         End If
@@ -616,7 +616,7 @@ Public Class MainForm
         If jobs.Any(Function(j) j.ToArchive AndAlso j.Result.Archive.Kind = ArchiveKind.Omni) Then
             lines.Add((T("Το .omni είναι δοκιμαστικό και η μορφή του μπορεί ακόμα να αλλάξει. Κράτα και τα αρχικά αρχεία.", "The .omni format is experimental and may still change. Keep the original files too."), False))
         End If
-        lines.Add((T("Χρόνος: ", "Time: ") & Fmt.About(sum.Seconds), False))
+        lines.Add((T("Χρόνος: ", "Time: ") & Fmt.About(sum.Seconds) & Guessed(sum.Rough), False))
         If jobs.All(Function(j) RecycleBin.Has(If(j.ToArchive, j.Archive, j.Folder))) Then
             lines.Add((T("Ό,τι αντικατασταθεί ή διαγραφεί θα πάει στον Κάδο Ανακύκλωσης.", "What is replaced or deleted goes to the Recycle Bin."), False))
         Else
@@ -625,6 +625,10 @@ Public Class MainForm
         Using d As New ConfirmDialog(T("Συγχρονισμός", "Synchronize"), lines, T("Συγχρονισμός", "Synchronize"))
             Return d.ShowDialog(Me) = DialogResult.OK
         End Using
+    End Function
+
+    Private Shared Function Guessed(rough As Boolean) As String
+        Return If(rough, T(" (χοντρική εκτίμηση την πρώτη φορά)", " (a rough guess the first time)"), "")
     End Function
 
     Private Shared Function Names(jobs As List(Of Job), n As Func(Of PlanCount, Integer)) As String
@@ -640,7 +644,7 @@ Public Class MainForm
         Using d As New RecompressDialog(Enumerable.Range(0, 6).Select(Function(n) JobDialog.LevelName(n)), Engine.PackingOf(arc, j.Folder, j.Result.Items, j.Level).Level, New FileInfo(arc.FilePath).Length, arc.FilePath,
                                         Function(n)
                                             Dim f = _engine.ForecastRecompress(arc, n)
-                                            Return T("Χρόνος: ", "Time: ") & Fmt.About(f.Seconds) & If(f.Rough, T(" (χοντρική εκτίμηση την πρώτη φορά)", " (a rough guess the first time)"), "")
+                                            Return T("Χρόνος: ", "Time: ") & Fmt.About(f.Seconds) & Guessed(f.Rough)
                                         End Function, Not RecycleBin.Has(arc.FilePath))
             If d.ShowDialog(Me) <> DialogResult.OK Then Return
             level1 = d.Level

@@ -75,9 +75,9 @@ Public Class SpeedBook
             Case "SevenZip3" : v = {0.226, 0.066}
             Case "SevenZip4" : v = {0.235, 0.073}
             Case "SevenZip5" : v = {0.25, 0.075}
-            Case "Omni1", "Omni2" : v = {0.55, 0.28} : cores = 0.9
-            Case "Omni3", "Omni4" : v = {1.4, 0.5} : cores = 0.9
-            Case "Omni5" : v = {2.8, 2.0} : cores = 0.9
+            Case "Omni1", "Omni2" : v = {0.24, 0.24} : cores = 0.9
+            Case "Omni3", "Omni4" : v = {0.8, 0.45} : cores = 0.9
+            Case "Omni5" : v = {1.6, 1.8} : cores = 0.9
             Case "unpackOmni1", "unpackOmni2", "testOmni1", "testOmni2" : v = {0.045, 0.3} : cores = 0.9
             Case "unpackOmni3", "unpackOmni4", "testOmni3", "testOmni4" : v = {0.85, 0.3} : cores = 0.9
             Case "unpackOmni5", "testOmni5" : v = {1.4, 1.2} : cores = 0.9
@@ -85,8 +85,12 @@ Public Class SpeedBook
             Case Else : v = If(key.EndsWith("0"), {0.001, 0.001}, {0.003, 0.001})
         End Select
         Dim cpu = Probe() * Math.Pow(2 / Math.Min(Environment.ProcessorCount, 16), cores)
-        Dim perFiles = If(key.StartsWith("unpack"), 0.8, If(key = "move", 0.6, If(key.StartsWith("test"), 0.05, If(key = "check", 0.03, 0.25))))
-        Return {v(0) * cpu + 0.002, v(1) * cpu + 0.002, perFiles, 0.0025}
+        Dim perFiles = If(key.StartsWith("unpack"), 0.8, If(key = "move", 0.6, If(key.StartsWith("test"), 0.05, If(key = "check", 0.03, 0.4))))
+        If key Like "Omni#" Then perFiles = 1.2
+        If key.StartsWith("unpackOmni") Then perFiles = 4
+        Dim disk = If(key.StartsWith("test") OrElse key = "check", 0.0003, 0.0015)
+        If Group(key) = 0 Then Return {0, 0, perFiles, 0.0025}
+        Return {v(0) * cpu + disk, v(1) * cpu + disk, perFiles, 0.0025}
     End Function
 
     ''' <summary>How slow one core is against the computer the values above come from. Takes a tenth of a second, once.</summary>
@@ -157,14 +161,17 @@ Public Class SpeedBook
         SyncLock Learned : Return Learned.ContainsKey(key) : End SyncLock
     End Function
 
-    Private Const Fixed = 0.1 ' starting a program
+    ''' <summary>Starting a program, when the stage needs one.</summary>
+    Private Shared Function Fixed(key As String) As Double
+        Return If(Group(key) = 0, 0.02, 0.1)
+    End Function
     Public Function Guess(s As Stage) As Double
-        Return Fixed + s.Measure().Zip(Rates(s.Key), Function(x, r) x * r).Sum()
+        Return Fixed(s.Key) + s.Measure().Zip(Rates(s.Key), Function(x, r) x * r).Sum()
     End Function
 
     Public Sub Learn(s As Stage, seconds As Double)
-        If seconds < 0.4 Then Return ' too short to say anything
-        Dim x = s.Measure(), t = seconds - Fixed
+        If seconds < 0.1 Then Return ' too short to say anything
+        Dim x = s.Measure(), t = seconds - Fixed(s.Key)
         If x.Sum() <= 0 Then Return
         SyncLock Learned
             Dim sums As Double() = Nothing

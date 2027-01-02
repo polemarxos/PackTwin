@@ -85,6 +85,8 @@ Public Class PlanCount
     Public Property Folders As Integer
     Public Property Bytes As Long
     Public Property Seconds As Double
+    ''' <summary>This computer has not done such a job yet, so the seconds are a rough guess.</summary>
+    Public Property Rough As Boolean
     Public ReadOnly Property Any As Boolean
         Get
             Return Adds + Replaces + Deletes + Folders > 0
@@ -95,7 +97,7 @@ Public Class PlanCount
         Dim s As New PlanCount
         For Each p In all
             s.Adds += p.Adds : s.Replaces += p.Replaces : s.Deletes += p.Deletes : s.Older += p.Older
-            s.Folders += p.Folders : s.Bytes += p.Bytes : s.Seconds += p.Seconds
+            s.Folders += p.Folders : s.Bytes += p.Bytes : s.Seconds += p.Seconds : s.Rough = s.Rough OrElse p.Rough
         Next
         Return s
     End Function
@@ -164,7 +166,10 @@ Public Class JobRunner
             If p.What = Act.Replace AndAlso p.Item.OverwritesNewer(j.Dir) Then c.Older += 1
             If p.What <> Act.Delete Then c.Bytes += If(j.ToArchive, p.Item.InFolder, p.Item.InRar).Size
         Next
-        If c.Any Then c.Seconds = _engine.Forecast(r, j.Dir, j.DeleteExtra, TestAll, j.Level).Seconds
+        If c.Any Then
+            Dim f = _engine.Forecast(r, j.Dir, j.DeleteExtra, TestAll, j.Level)
+            c.Seconds = f.Seconds : c.Rough = f.Rough
+        End If
         j.Plan = c
         j.Status = If(c.Any, JobStatus.Todo, JobStatus.Same)
         If c.Any Then
@@ -219,13 +224,21 @@ Public Class JobRunner
     ''' <summary>Does the lines that were compared and have something to do. Only changes that were shown are made.</summary>
     Public Sub Sync(jobs As IReadOnlyList(Of Job), ct As CancellationToken, report As Action(Of ProgressInfo), changed As Action(Of Job))
         Dim todo = jobs.Where(Function(j) j.Status = JobStatus.Todo AndAlso j.Result IsNot Nothing).ToList()
-        Dim expected = todo.Select(Function(j) Math.Max(0.1, j.Plan.Seconds)).ToList(), whole = expected.Sum(), done = 0.0
+        Dim expected = todo.Select(Function(j) Math.Max(0.1, j.Plan.Seconds)).ToList(), done = 0.0, top = 0.0
         For n = 0 To todo.Count - 1
             ct.ThrowIfCancellationRequested()
-            Dim j = todo(n), at = n, seen = Agreed(j), later = expected.Skip(n + 1).Sum(), before = done, unseen = 0
+            Dim j = todo(n), at = n, seen = Agreed(j), before = done, unseen = 0, clock = Diagnostics.Stopwatch.StartNew()
+            ' The lines before have shown how fast this computer is.
+            For k = n To todo.Count - 1
+                If n > 0 Then expected(k) = Math.Max(0.1, _engine.Forecast(todo(k).Result, todo(k).Dir, todo(k).DeleteExtra, TestAll, todo(k).Level).Seconds)
+            Next
+            Dim later = expected.Skip(n + 1).Sum()
             Lang.ArchiveName = ArchiveTool.KindName(ArchiveTool.KindByName(j.Archive))
-            Dim tell = Sub(p As ProgressInfo) report(New ProgressInfo With {.Text = Title(at, todo) & p.Text,
-                .Percent = 100 * (before + expected(at) * Math.Max(0, p.Percent) / 100) / whole, .SecondsLeft = If(p.SecondsLeft < 0, -1, p.SecondsLeft + later)})
+            Dim tell = Sub(p As ProgressInfo)
+                           Dim left = If(p.SecondsLeft < 0, expected(at), p.SecondsLeft) + later, spent = before + clock.Elapsed.TotalSeconds
+                           top = Math.Min(99.9, Math.Max(top, 100 * spent / (spent + left + 0.01))) ' never goes back
+                           report(New ProgressInfo With {.Text = Title(at, todo) & p.Text, .Percent = top, .SecondsLeft = left})
+                       End Sub
             Dim rep As SyncReport = Nothing
             j.Tested = "" ' was about the file before this
             If Guarded(j, Sub()
@@ -253,20 +266,20 @@ Public Class JobRunner
                 End If
                 j.Result = Nothing : j.Plan = New PlanCount
             End If
-            done += expected(n)
+            done += clock.Elapsed.TotalSeconds
             changed(j)
         Next
     End Sub
 
     ''' <summary>Tests the archives themselves. What was compared stays as it is, unless an archive turns out to be damaged.</summary>
     Public Sub Test(jobs As IReadOnlyList(Of Job), ct As CancellationToken, report As Action(Of ProgressInfo), changed As Action(Of Job))
-        Dim sizes = jobs.Select(Function(j) CDbl(Math.Max(1, If(File.Exists(j.Archive), New FileInfo(j.Archive).Length, 1)))).ToList(), whole = sizes.Sum(), done = 0.0
+        Dim sizes = jobs.Select(Function(j) CDbl(Math.Max(1, If(File.Exists(j.Archive), New FileInfo(j.Archive).Length, 1)))).ToList(), whole = sizes.Sum(), done = 0.0, clock = Diagnostics.Stopwatch.StartNew()
         For n = 0 To jobs.Count - 1
             ct.ThrowIfCancellationRequested()
-            Dim j = jobs(n), at = n, before = done, files = 0
+            Dim j = jobs(n), at = n, before = done, files = 0, size = sizes(n)
             j.Tested = ""
             If Guarded(j, Sub() files = _engine.TestArchive(j.Archive, PasswordOf(j), ct, Sub(p) report(New ProgressInfo With {.Text = Title(at, jobs) & p.Text,
-                    .Percent = 100 * (before + sizes(at) * Math.Max(0, p.Percent) / 100) / whole, .SecondsLeft = If(at = jobs.Count - 1, p.SecondsLeft, -1)}))) Then
+                    .Percent = 100 * (before + sizes(at) * Math.Max(0, p.Percent) / 100) / whole, .SecondsLeft = If(p.SecondsLeft < 0, -1, p.SecondsLeft + (clock.Elapsed.TotalSeconds + p.SecondsLeft) / (before + size) * (whole - before - size))}))) Then
                 j.Tested = T("Δοκιμή εντάξει", "Test OK") & " (" & files & ")"
             End If
             done += sizes(n)
