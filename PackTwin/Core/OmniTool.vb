@@ -45,14 +45,15 @@ Public Class OmniTool
     End Function
 
     ''' <summary>One job of the engine, with percent and stop.</summary>
-    Private Shared Function Run(ct As CancellationToken, onPercent As Action(Of Integer), body As Func(Of OmniEngine.Job, List(Of String))) As ToolRun
+    Private Function Run(ct As CancellationToken, onPercent As Action(Of Integer), body As Func(Of OmniEngine.Job, List(Of String))) As ToolRun
         ct.ThrowIfCancellationRequested()
         Dim job As New OmniEngine.Job(), last = -1, gate As New Object(), ended As New ManualResetEvent(False)
         Dim look = Sub(state As Object)
                        If Not Monitor.TryEnter(gate) Then Return
                        Try
                            Dim p = CInt(Math.Floor(job.Progress().Percent))
-                           If p > last AndAlso onPercent IsNot Nothing Then last = p : onPercent(p)
+                           SecondsLeft = job.RemainingSeconds()
+                           If onPercent IsNot Nothing Then last = Math.Max(last, p) : onPercent(last)
                        Finally
                            Monitor.Exit(gate)
                        End Try
@@ -69,6 +70,7 @@ Public Class OmniTool
             Return New ToolRun With {.Code = 2, .Output = Words(ex.Code), .Failed = True, .BadPassword = ex.Code = "password"}
         Finally
             watch.Dispose(ended) : ended.WaitOne() : ended.Dispose()
+            SecondsLeft = -1
         End Try
     End Function
 

@@ -19,7 +19,8 @@ Public Class Settings
     Public Property ToRar As Boolean = True
     Public Property CheckUpdates As Boolean = True
     ''' <summary>Measured bytes per second for each kind of work, for the time estimates.</summary>
-    Public Property Speeds As New Dictionary(Of String, Double)
+    ''' <summary>How long work takes on this computer (SpeedBook).</summary>
+    Public Property Learned As New Dictionary(Of String, Double())
     Public Property Pairs As New List(Of Pair)
     ''' <summary>The archive list.</summary>
     Public Property Jobs As New List(Of Job)
@@ -42,7 +43,7 @@ Public Class Settings
         Try
             Pairs.RemoveAll(Function(p) p Is Nothing) : Jobs.RemoveAll(Function(j) j Is Nothing)
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath))
-            SyncLock Speeds : File.WriteAllText(FilePath, JsonSerializer.Serialize(Me, New JsonSerializerOptions With {.WriteIndented = True})) : End SyncLock
+            SyncLock Learned : File.WriteAllText(FilePath, JsonSerializer.Serialize(Me, New JsonSerializerOptions With {.WriteIndented = True})) : End SyncLock
         Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
         End Try
     End Sub

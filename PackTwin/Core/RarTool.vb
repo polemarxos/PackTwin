@@ -101,8 +101,9 @@ Public Class RarTool
 
     Public Overrides Function Extract(archive As String, names As IReadOnlyList(Of String), dest As String, password As String,
                                       ct As CancellationToken, onPercent As Action(Of Integer)) As ToolRun
-        Dim r = WithList(names, ListEncoding, Function(f) Run(Exe, Path.GetDirectoryName(archive),
-            {"x", "-cfg-", "-scul", "-scfr", "-o+", "-r-", "-idc", PwSwitch(password), "--", archive, "@" & f, dest & Path.DirectorySeparatorChar}, password, ct, onPercent))
+        Dim a As New List(Of String) From {"x", "-cfg-", "-scul", "-scfr", "-o+", "-r-", "-idc", PwSwitch(password), "--", archive}
+        Dim work = Function(more As String()) Run(Exe, Path.GetDirectoryName(archive), a.Concat(more).Append(dest & Path.DirectorySeparatorChar), password, ct, onPercent)
+        Dim r = If(names Is Nothing, work({}), WithList(names, ListEncoding, Function(f) work({"@" & f})))
         If r.Code = 3 OrElse r.Code = 9 Then r.Failed = False ' some files are damaged or can't be named here, the rest came out
         Return r
     End Function

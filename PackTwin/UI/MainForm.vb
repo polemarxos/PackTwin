@@ -29,7 +29,7 @@ Public Class MainForm
     Public Sub New(s As Settings, Optional folder As String = "", Optional archive As String = "")
         _s = s
         _store = ToolStore.Locate(AppContext.BaseDirectory, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PackTwin"))
-        _book = New SpeedBook(s.Speeds)
+        _book = New SpeedBook(s.Learned)
         _engine = New Engine(AddressOf ToolFor, AddressOf RecycleBin.Send, _book)
         _runner = New JobRunner(_engine, AddressOf AskPassword)
         ' Until 1.1 there was a window for a single pair: its last one becomes the first line.

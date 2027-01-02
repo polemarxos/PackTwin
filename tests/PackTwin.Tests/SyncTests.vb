@@ -25,7 +25,7 @@ Public MustInherit Class SyncTests
                                    For Each x In l
                                        _bin.Add(Path.GetFileName(x)) : File.SetAttributes(x, FileAttributes.Normal) : File.Delete(x)
                                    Next
-                               End Sub, New SpeedBook(New Dictionary(Of String, Double)))
+                               End Sub, New SpeedBook(New Dictionary(Of String, Double())))
     End Sub
     Public Sub Dispose() Implements IDisposable.Dispose
         For k = 1 To 20

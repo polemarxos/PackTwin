@@ -328,13 +328,59 @@ Public Class Engine
     End Function
 
     ''' <summary>What a solid archive must unpack and compress again when these files in it are replaced or deleted. New files are just added at the end.</summary>
-    Private Shared Function Repack(arc As ArchiveInfo, hit As IEnumerable(Of CompareItem)) As Long
-        If Not arc.IsSolid Then Return 0
-        Dim old = hit.Where(Function(i) Not i.IsDir AndAlso i.InRar IsNot Nothing).Select(Function(i) i.InRar).ToList()
-        If old.Count = 0 Then Return 0
-        If arc.Kind = ArchiveKind.Rar Then Return arc.Entries.Sum(Function(e) e.Size)
+    Private Shared Function Repack(arc As ArchiveInfo, hit As IEnumerable(Of CompareItem)) As List(Of Entry)
+        Dim old = hit.Where(Function(i) Not i.IsDir AndAlso i.InRar IsNot Nothing).Select(Function(i) i.InRar).ToHashSet(), out As New List(Of Entry)
+        If old.Count = 0 Then Return out
+        Dim inside = arc.Entries.Where(Function(e) Not e.IsDir).ToList()
+        If arc.Kind = ArchiveKind.Omni Then
+            ' The engine doesn't say which files share a block. They follow each other, in blocks of up to 64 MB or so.
+            Dim at = 0L, numbers = inside.Select(Function(e)
+                                                     Dim b = at \ (64L * 1048576)
+                                                     at += e.Size
+                                                     Return b
+                                                 End Function).ToList()
+            Dim touched = Enumerable.Range(0, inside.Count).Where(Function(n) old.Contains(inside(n))).Select(Function(n) numbers(n)).ToHashSet()
+            Return Enumerable.Range(0, inside.Count).Where(Function(n) touched.Contains(numbers(n)) AndAlso Not old.Contains(inside(n))).Select(Function(n) inside(n)).ToList()
+        End If
+        If Not arc.IsSolid Then Return out
+        If arc.Kind = ArchiveKind.Rar Then Return inside
         Dim blocks = old.Select(Function(e) e.Block).ToHashSet()
-        Return arc.Entries.Where(Function(e) blocks.Contains(e.Block)).Sum(Function(e) e.Size)
+        Return inside.Where(Function(e) blocks.Contains(e.Block)).ToList()
+    End Function
+
+    Private Shared Function Loads(entries As IEnumerable(Of Entry)) As IEnumerable(Of Load)
+        Return entries.Where(Function(e) Not e.IsDir).Select(Function(e) New Load(e.Size, Load.ByName(e.Rel)))
+    End Function
+    ''' <summary>The larger files whose name says nothing are looked into: a small piece from the middle shows whether they shrink.</summary>
+    Private Function Loads(folder As String, items As IEnumerable(Of CompareItem)) As IEnumerable(Of Load)
+        Dim files = items.Where(Function(i) Not i.IsDir).ToList()
+        For Each i In files.Where(Function(x) x.InFolder.Size > 1048576 AndAlso Not Load.ByName(x.Rel)).OrderByDescending(Function(x) x.InFolder.Size).Take(40)
+            Dim name = Paths.Under(folder, i.InFolder.Rel), key = name & "|" & i.InFolder.Size
+            If _packed.ContainsKey(key) Then Continue For
+            Try
+                Dim piece(65535) As Byte, small As New MemoryStream()
+                Using fs As New FileStream(name, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)
+                    fs.Position = i.InFolder.Size \ 2
+                    Dim n = fs.Read(piece, 0, piece.Length)
+                    Using z As New IO.Compression.DeflateStream(small, IO.Compression.CompressionLevel.Fastest, True) : z.Write(piece, 0, n) : End Using
+                    _packed(key) = small.Length > 0.95 * n
+                End Using
+            Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+                _packed(key) = False
+            End Try
+        Next
+        Return files.Select(Function(i)
+                                Dim p = False
+                                If Not _packed.TryGetValue(Paths.Under(folder, i.InFolder.Rel) & "|" & i.InFolder.Size, p) Then p = Load.ByName(i.Rel)
+                                Return New Load(i.InFolder.Size, p)
+                            End Function).ToList()
+    End Function
+    Private ReadOnly _packed As New Dictionary(Of String, Boolean)
+
+    ''' <summary>The level matters for unpacking .omni.</summary>
+    Private Shared Function ReadKey(what As String, arc As ArchiveInfo, Optional level As Integer = -1) As String
+        If level < 0 Then level = If(arc.SavedLevel >= 0, arc.SavedLevel, 2)
+        Return what & arc.Kind.ToString() & If(arc.Kind = ArchiveKind.Omni, level.ToString(), "")
     End Function
 
     ''' <summary>
@@ -367,28 +413,28 @@ Public Class Engine
     ''' </summary>
     Private Function Route(res As CompareResult, puts As List(Of CompareItem), dels As List(Of CompareItem), level As Integer, testAll As Boolean, copies As Boolean,
                            mayStartAnew As Boolean) As (Fresh As List(Of CompareItem), Stages As List(Of Stage), TestEverything As Boolean)
-        Dim arc = res.Archive, key = arc.Kind.ToString() & level, test = "test" & arc.Kind.ToString()
-        Dim size = If(arc.Exists, New FileInfo(arc.FilePath).Length, 0L), putBytes = puts.Sum(Function(i) i.InFolder.Size)
+        Dim arc = res.Archive, key = arc.Kind.ToString() & level, test = ReadKey("test", arc, level)
+        Dim size = If(arc.Exists, New FileInfo(arc.FilePath).Length, 0L), fresh1 = Loads(res.Folder, puts).ToList()
         If _tools(arc.Kind).InOnePass Then
             Dim one As New List(Of Stage)
-            If arc.Exists AndAlso copies Then one.Add(New Stage("copy", size))
-            one.Add(New Stage(key, putBytes, size))
-            If testAll Then one.Add(New Stage(test, arc.Entries.Sum(Function(e) e.Size) + putBytes))
-            one.Add(New Stage("check", 0))
+            If arc.Exists AndAlso copies Then one.Add(New Stage("copy", Nothing, size))
+            one.Add(New Stage(key, fresh1.Concat(Loads(Repack(arc, puts.Concat(dels)))), size))
+            If testAll Then one.Add(New Stage(test, Loads(arc.Entries).Concat(fresh1)))
+            one.Add(New Stage("check", Loads(arc.Entries).Concat(fresh1)))
             Return (Nothing, one, testAll)
         End If
         Dim forPuts = Repack(arc, puts), forDels = Repack(arc, dels), list As New List(Of Stage)
         ' Only what was compressed now needs a test. The rest was carried over as it was.
-        Dim everything = testAll OrElse Not arc.Exists OrElse forPuts + forDels > 0
-        If arc.Exists AndAlso copies Then list.Add(New Stage("copy", size))
-        If puts.Count > 0 Then list.Add(New Stage(key, putBytes + forPuts, size))
-        If dels.Count > 0 Then list.Add(New Stage(If(forDels > 0, key, "delete"), If(forDels > 0, forDels, size)))
-        If everything OrElse puts.Count > 0 Then list.Add(New Stage(test, If(everything OrElse arc.IsSolid, arc.Entries.Sum(Function(e) e.Size), 0) + putBytes))
-        list.Add(New Stage("check", 0))
-        If mayStartAnew AndAlso forPuts + forDels > 0 Then
+        Dim everything = testAll OrElse Not arc.Exists OrElse forPuts.Count + forDels.Count > 0
+        If arc.Exists AndAlso copies Then list.Add(New Stage("copy", Nothing, size))
+        If puts.Count > 0 Then list.Add(New Stage(key, Loads(forPuts).Concat(fresh1), size))
+        If dels.Count > 0 Then list.Add(If(forDels.Count > 0, New Stage(key, Loads(forDels)), New Stage("delete", Nothing, size)))
+        If everything OrElse puts.Count > 0 Then list.Add(New Stage(test, If(everything OrElse arc.IsSolid, Loads(arc.Entries), Array.Empty(Of Load)()).Concat(fresh1)))
+        list.Add(New Stage("check", Loads(arc.Entries).Concat(fresh1)))
+        If mayStartAnew AndAlso forPuts.Count + forDels.Count > 0 Then
             Dim fresh = AllInFolder(res, puts, dels)
             If fresh IsNot Nothing Then
-                Dim bytes = fresh.Sum(Function(i) i.InFolder.Size), anew As New List(Of Stage) From {New Stage(key, bytes), New Stage(test, bytes), New Stage("check", 0)}
+                Dim all = Loads(res.Folder, fresh).ToList(), anew As New List(Of Stage) From {New Stage(key, all), New Stage(test, all), New Stage("check", all)}
                 If JobMeter.Total(anew, _book) < JobMeter.Total(list, _book) Then Return (fresh, anew, True)
             End If
         End If
@@ -396,8 +442,16 @@ Public Class Engine
     End Function
 
     ''' <summary>In a solid archive everything before a file must be unpacked too.</summary>
-    Private Shared Function UnpackBytes(arc As ArchiveInfo, files As List(Of CompareItem)) As Long
-        Return If(arc.IsSolid AndAlso files.Count > 0, arc.Entries.Sum(Function(e) e.Size), files.Sum(Function(i) i.InRar.Size))
+    ''' <summary>Rar.exe compares every file with every name of a list: thousands of them take longer than the unpacking. So no list when it is everything.</summary>
+    Private Shared Function NamesOf(arc As ArchiveInfo, files As List(Of Entry)) As List(Of String)
+        If arc.Kind = ArchiveKind.Rar AndAlso files.Count = arc.Entries.Where(Function(e) Not e.IsDir).Count() AndAlso
+            Not arc.Entries.Any(Function(e) e.IsSpecial OrElse Not Paths.IsSafe(e.Rel)) Then Return Nothing
+        Return files.Select(Function(e) e.Rel).ToList()
+    End Function
+
+    Private Shared Function UnpackStages(arc As ArchiveInfo, files As List(Of CompareItem)) As List(Of Stage)
+        Return New List(Of Stage) From {New Stage(ReadKey("unpack", arc), Loads(If(arc.IsSolid AndAlso files.Count > 0, arc.Entries, files.Select(Function(i) i.InRar)))),
+                                        New Stage("move", files.Select(Function(i) New Load(0, False)))}
     End Function
 
     ''' <summary>Seconds the job will probably take. Rough = this computer has not done such a job before.</summary>
@@ -408,9 +462,9 @@ Public Class Engine
             stages = Route(res, puts, plan.Where(Function(p) p.What = Act.Delete).Select(Function(p) p.Item).ToList(), PackingOf(res.Archive, res.Folder, res.Items, level).Level,
                            testAll, Not HardLink.Likely(res.Archive.FilePath), True).Stages
         Else
-            stages = {New Stage("unpack" & res.Archive.Kind.ToString(), UnpackBytes(res.Archive, puts.Where(Function(i) Not i.IsDir).ToList()))}.ToList()
+            stages = UnpackStages(res.Archive, puts.Where(Function(i) Not i.IsDir).ToList())
         End If
-        Return (JobMeter.Total(stages, _book), stages.Any(Function(s) s.Bytes > 20 * 1048576 AndAlso Not _book.Knows(s.Key)))
+        Return (JobMeter.Total(stages, _book), stages.Any(Function(s) s.Files.Sum(Function(f) f.Size) > 20 * 1048576 AndAlso Not _book.Knows(s.Key)))
     End Function
 
     ''' <summary>All the work is done on a copy; the real RAR is swapped only after the copy was read back.</summary>
@@ -473,7 +527,7 @@ Public Class Engine
             ' Each program writes a whole new file before it lets go of the one it had.
             NeedSpace(home, putBytes + size * If(way.Fresh IsNot Nothing OrElse (linked AndAlso (puts.Count = 0 OrElse dels.Count = 0)), 1, 2))
             If way.Fresh Is Nothing AndAlso arc.Exists AndAlso Not linked Then way = Route(res, puts, dels, how.Level, testAll, True, False)
-            Dim meter As New JobMeter(way.Stages, _book, report)
+            Dim meter As New JobMeter(way.Stages, _book, report) With {.Remaining = Function() tool.SecondsLeft}
             If way.Fresh IsNot Nothing Then
                 how.Solid = True : how.Recovery = arc.HasRecovery : how.CommentFrom = arc.FilePath
                 meter.Begin(arc.Kind.ToString() & how.Level, T("Συμπιέζω από την αρχή, εδώ είναι πιο γρήγορο…", "Compressing from the start, which is quicker here…"))
@@ -491,7 +545,7 @@ Public Class Engine
                 If r.Failed Then Throw New SyncException(T("Το πρόγραμμα συμπίεσης σταμάτησε. Το ¤ σου δεν άλλαξε", "The compression program stopped. Your ¤ was not changed") & tool.Explain(r))
             End If
             If dels.Count > how.Remove.Count AndAlso way.Fresh Is Nothing AndAlso File.Exists(work) Then
-                meter.Begin(If(Repack(arc, dels) > 0, arc.Kind.ToString() & how.Level, "delete"), T("Διαγράφω από το ¤…", "Deleting from the ¤…"))
+                meter.Begin(If(Repack(arc, dels).Count > 0, arc.Kind.ToString() & how.Level, "delete"), T("Διαγράφω από το ¤…", "Deleting from the ¤…"))
                 Dim r = tool.Delete(work, dels.Select(Function(d) d.InRar.Rel).ToList(), password, ct, Sub(p) meter.Advance(p))
                 If r.Failed Then Throw New SyncException(T("Το πρόγραμμα συμπίεσης σταμάτησε στη διαγραφή. Το ¤ σου δεν άλλαξε", "The compression program stopped while deleting. Your ¤ was not changed") & tool.Explain(r))
             End If
@@ -503,7 +557,7 @@ Public Class Engine
             Dim written As New HashSet(Of String)(puts.Where(Function(i) Not i.IsDir).Select(Function(i) full(i.Rel)), StringComparer.OrdinalIgnoreCase)
             Dim names = now.Entries.Where(Function(e) Not e.IsDir AndAlso written.Contains(e.Rel)).Select(Function(e) e.Rel).ToList()
             If way.TestEverything OrElse (names.Count > 0 AndAlso Not tool.InOnePass) Then
-                meter.Begin("test" & arc.Kind.ToString(), T("Δοκιμάζω το νέο ¤…", "Testing the new ¤…"))
+                meter.Begin(ReadKey("test", arc, how.Level), T("Δοκιμάζω το νέο ¤…", "Testing the new ¤…"))
                 Dim r = tool.Test(work, If(way.TestEverything, Nothing, names), password, ct, Sub(p) meter.Advance(p))
                 If r.Failed OrElse r.Code <> 0 Then Throw New SyncException(T("Το νέο ¤ δεν πέρασε τη δοκιμή. Κράτησα το παλιό όπως ήταν", "The new ¤ failed the test. The old one was kept as it was") & tool.Explain(r))
             End If
@@ -584,8 +638,8 @@ Public Class Engine
         Lang.ArchiveName = ArchiveTool.KindName(kind)
         Dim tool = _tools(kind.Value), arc = tool.List(file, password, ct)
         If arc.AnyEncrypted AndAlso password = "" Then Throw New PasswordNeededException(False)
-        Dim key = "test" & kind.Value.ToString()
-        Dim meter As New JobMeter({New Stage(key, arc.Entries.Sum(Function(e) e.Size))}, _book, report)
+        Dim key = ReadKey("test", arc)
+        Dim meter As New JobMeter({New Stage(key, Loads(arc.Entries))}, _book, report) With {.Remaining = Function() tool.SecondsLeft}
         meter.Begin(key, T("Δοκιμάζω το ¤…", "Testing the ¤…"))
         Dim r = tool.Test(file, Nothing, If(arc.AnyEncrypted, password, ""), ct, Sub(p) meter.Advance(p))
         If r.BadPassword Then Throw New PasswordNeededException(True)
@@ -623,13 +677,13 @@ Public Class Engine
         NeedSpace(home, bytes + oldSize)
         Dim how = PackingOf(arc, "", New List(Of CompareItem), level)
         how.Solid = arc.IsSolid : how.Recovery = arc.HasRecovery : how.CommentFrom = arc.FilePath
-        Dim meter As New JobMeter(RecompressStages(arc, how.Level), _book, report)
+        Dim meter As New JobMeter(RecompressStages(arc, how.Level), _book, report) With {.Remaining = Function() tool.SecondsLeft}
         Try
             CheckPassword(tool, arc, password, ct)
             Directory.CreateDirectory(stage)
             File.SetAttributes(stage, FileAttributes.Hidden Or FileAttributes.Directory)
-            meter.Begin("unpack" & arc.Kind.ToString(), T("Αποσυμπιέζω…", "Unpacking…"))
-            Dim r = tool.Extract(arc.FilePath, files.Select(Function(e) e.Rel).ToList(), stage, password, ct, Sub(p) meter.Advance(p))
+            meter.Begin(ReadKey("unpack", arc), T("Αποσυμπιέζω…", "Unpacking…"))
+            Dim r = tool.Extract(arc.FilePath, NamesOf(arc, files), stage, password, ct, Sub(p) meter.Advance(p))
             If r.BadPassword Then Throw New PasswordNeededException(True)
             For Each e In files
                 Dim f As New FileInfo(Paths.Under(stage, e.Rel))
@@ -647,7 +701,7 @@ Public Class Engine
             r = tool.Add(work, stage, arc.Entries.Select(Function(e) e.Rel).ToList(), "", password, how, ct, Sub(p) meter.Advance(p))
             If r.Failed OrElse Not File.Exists(work) Then Throw New SyncException(T("Το πρόγραμμα συμπίεσης σταμάτησε. Το ¤ σου δεν άλλαξε", "The compression program stopped. Your ¤ was not changed") & tool.Explain(r))
             If arc.Kind = ArchiveKind.Zip Then ZipNote.Write(work, ZipNote.Read(arc.FilePath), how.Level)
-            meter.Begin("test" & arc.Kind.ToString(), T("Δοκιμάζω το νέο ¤…", "Testing the new ¤…"))
+            meter.Begin(ReadKey("test", arc, how.Level), T("Δοκιμάζω το νέο ¤…", "Testing the new ¤…"))
             r = tool.Test(work, Nothing, password, ct, Sub(p) meter.Advance(p))
             If r.Failed OrElse r.Code <> 0 Then Throw New SyncException(T("Το νέο ¤ δεν πέρασε τη δοκιμή. Κράτησα το παλιό όπως ήταν", "The new ¤ failed the test. The old one was kept as it was") & tool.Explain(r))
             meter.Begin("check", T("Επιβεβαιώνω…", "Checking the result…"))
@@ -670,13 +724,13 @@ Public Class Engine
     End Function
 
     Private Shared Function RecompressStages(arc As ArchiveInfo, level As Integer) As List(Of Stage)
-        Dim bytes = arc.Entries.Sum(Function(e) e.Size)
-        Return New List(Of Stage) From {New Stage("unpack" & arc.Kind.ToString(), bytes), New Stage(arc.Kind.ToString() & level, bytes), New Stage("test" & arc.Kind.ToString(), bytes), New Stage("check", 0)}
+        Dim all = Loads(arc.Entries).ToList()
+        Return New List(Of Stage) From {New Stage(ReadKey("unpack", arc), all), New Stage(arc.Kind.ToString() & level, all), New Stage(ReadKey("test", arc, level), all), New Stage("check", all)}
     End Function
 
     Public Function ForecastRecompress(arc As ArchiveInfo, level As Integer) As (Seconds As Double, Rough As Boolean)
         Dim s = RecompressStages(arc, level)
-        Return (JobMeter.Total(s, _book), s.Any(Function(x) x.Bytes > 20 * 1048576 AndAlso Not _book.Knows(x.Key)))
+        Return (JobMeter.Total(s, _book), s.Any(Function(x) x.Files.Sum(Function(f) f.Size) > 20 * 1048576 AndAlso Not _book.Knows(x.Key)))
     End Function
 
     Private Shared Sub RemoveFolder(folder As String, problems As List(Of String))
@@ -705,15 +759,15 @@ Public Class Engine
         Dim files = puts.Where(Function(i) Not i.IsDir).ToList()
         Dim id = Guid.NewGuid().ToString("N").Substring(0, 8)
         Dim stage = Path.Combine(res.Folder, Paths.TempMark & id), tool = _tools(arc.Kind)
-        Dim meter As New JobMeter({New Stage("unpack" & arc.Kind.ToString(), UnpackBytes(arc, files))}, _book, report)
+        Dim meter As New JobMeter(UnpackStages(arc, files), _book, report) With {.Remaining = Function() tool.SecondsLeft}
         NeedSpace(res.Folder, files.Sum(Function(i) i.InRar.Size))
         Try
             Dim ready As New List(Of CompareItem)
             If files.Count > 0 Then
                 Directory.CreateDirectory(stage)
                 File.SetAttributes(stage, FileAttributes.Hidden Or FileAttributes.Directory)
-                meter.Begin("unpack" & arc.Kind.ToString(), T("Αποσυμπιέζω…", "Unpacking…"))
-                Dim r = tool.Extract(arc.FilePath, files.Select(Function(i) i.InRar.Rel).ToList(), stage, password, ct, Sub(p) meter.Advance(p))
+                meter.Begin(ReadKey("unpack", arc), T("Αποσυμπιέζω…", "Unpacking…"))
+                Dim r = tool.Extract(arc.FilePath, NamesOf(arc, files.Select(Function(i) i.InRar).ToList()), stage, password, ct, Sub(p) meter.Advance(p))
                 If r.BadPassword Then Throw New PasswordNeededException(True)
                 If r.Failed Then
                     Throw New SyncException(T("Το πρόγραμμα συμπίεσης σταμάτησε. Ο φάκελός σου δεν άλλαξε", "The compression program stopped. Your folder was not changed") & tool.Explain(r))
@@ -728,7 +782,8 @@ Public Class Engine
                 Next
             End If
             ct.ThrowIfCancellationRequested()
-            meter.Finish()
+            meter.Begin("move", T("Βάζω τα αρχεία στον φάκελο…", "Putting the files into the folder…"))
+            Dim moved = 0
             report(New ProgressInfo With {.Text = T("Ενημερώνω τον φάκελο…", "Updating the folder…")})
             ' From here on there is no cancelling: the rest is quick and should not stop half way.
             Dim olds = ready.Where(Function(i) i.InFolder IsNot Nothing).Concat(dels.Where(Function(d) Not d.IsDir)).
@@ -751,6 +806,8 @@ Public Class Engine
                     Directory.CreateDirectory(Path.GetDirectoryName(target))
                     File.Move(Paths.Under(stage, i.InRar.Rel), target)
                     If i.InFolder Is Nothing Then rep.Added += 1 Else rep.Replaced += 1
+                    moved += 1
+                    If moved Mod 100 = 0 Then meter.Advance(100.0 * moved / ready.Count)
                 Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
                     rep.Problems.Add(i.Rel & ": " & ex.Message)
                 End Try
@@ -769,6 +826,7 @@ Public Class Engine
                     rep.Deleted += 1
                 End If
             Next
+            meter.Finish()
         Finally
             RemoveFolder(stage, rep.Problems)
         End Try

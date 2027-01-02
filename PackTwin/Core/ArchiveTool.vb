@@ -37,11 +37,14 @@ Public MustInherit Class ArchiveTool
     Public MustOverride Function Add(archive As String, folder As String, names As IReadOnlyList(Of String), prefix As String, password As String,
                                      how As Packing, ct As CancellationToken, onPercent As Action(Of Integer)) As ToolRun
     Public MustOverride Function Delete(archive As String, names As IReadOnlyList(Of String), password As String, ct As CancellationToken, onPercent As Action(Of Integer)) As ToolRun
+    ''' <param name="names">Nothing = everything (only used for RAR).</param>
     Public MustOverride Function Extract(archive As String, names As IReadOnlyList(Of String), dest As String, password As String,
                                          ct As CancellationToken, onPercent As Action(Of Integer)) As ToolRun
     ''' <param name="only">Names inside the archive, or Nothing for everything.</param>
     Public MustOverride Function Test(archive As String, only As IReadOnlyList(Of String), password As String, ct As CancellationToken, onPercent As Action(Of Integer)) As ToolRun
     Public MustOverride Function Explain(r As ToolRun) As String
+    ''' <summary>Seconds the work at hand still takes, when the tool knows; else -1.</summary>
+    Public Property SecondsLeft As Double = -1
     ''' <summary>True when Add also takes out Packing.Remove, and checks by itself what it writes.</summary>
     Public Overridable ReadOnly Property InOnePass As Boolean = False
     ''' <summary>Only for archives whose list has no checksums: works them out from the contents.</summary>
@@ -123,7 +126,10 @@ Public MustInherit Class ArchiveTool
                     p.StandardInput.Close()
                 Catch ex As IOException
                 End Try
-                Dim sb As New StringBuilder(), errTask = p.StandardError.ReadToEndAsync(), buf(8191) As Char, meter As New PercentReader()
+                Dim sb As New StringBuilder(), errTask = p.StandardError.ReadToEndAsync(), buf(8191) As Char, meter As New PercentReader(), ended As New ManualResetEvent(False)
+                ' Also between two percents, so a long one makes the time left longer.
+                Dim beat As New Timer(Sub(x) onPercent?.Invoke(Math.Max(0, meter.Value)), Nothing, 500, 500)
+                Try
                 Do
                     Dim n = p.StandardOutput.Read(buf, 0, buf.Length)
                     If n = 0 Then Exit Do
@@ -135,6 +141,9 @@ Public MustInherit Class ArchiveTool
                     End If
                 Loop
                 p.WaitForExit()
+                Finally
+                    beat.Dispose(ended) : ended.WaitOne() : ended.Dispose()
+                End Try
                 ct.ThrowIfCancellationRequested()
                 Return New ToolRun With {.Code = p.ExitCode, .Output = sb.ToString() & vbLf & errTask.Result}
             End Using
