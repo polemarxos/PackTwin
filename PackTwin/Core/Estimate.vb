@@ -239,6 +239,7 @@ Public Class JobMeter
             For Each s In _stages.Skip(_at) : s.Seconds = _book.Guess(s) : Next
             _curve = _book.Curve(_stages(_at))
             _clock.Restart()
+            _left = -1 ' a stage that ended early or late is news, so no slow change here
             Advance(0)
         End SyncLock
     End Sub
