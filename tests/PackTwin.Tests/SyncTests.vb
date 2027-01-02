@@ -580,6 +580,15 @@ Public Class OmniTests
         AllSame() : check(OmniEngine.Level.Best)
     End Sub
 
+    <Fact> Public Sub ArchiveOfAnOlderEngine_IsReadAndChanged()
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "samples", "v04.omni"), _a)
+        Assert.Equal(2, OmniTool.FormatOf(_a))
+        Dim before = Go(Direction.RarToFolder, False)
+        Assert.Empty(before.Problems) : Assert.NotEqual(0, before.Added) : AllSame()
+        Put("new.txt", "n") : Go(Direction.FolderToRar, False)
+        AllSame() : Assert.Equal(OmniTool.NewestFormat, OmniTool.FormatOf(_a))
+    End Sub
+
     <Fact> Public Sub NewArchive_TakesTheUsualLevel()
         Put("a.txt", "1") : Go(Direction.FolderToRar, False)
         Using a As New OmniEngine.Archive(_a) : Assert.Equal(OmniEngine.Level.Fast, a.Level.Value) : End Using

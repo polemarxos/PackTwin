@@ -16,8 +16,8 @@ Public Class ToolStore
     Private Shared ReadOnly Seven As (Url As String, Hash As String) = (SevenBase & "7z2607-x64.exe", "8e060d5a418d7f546bfe731676c8eccf7955f529f17b15a33bf4059200c37e49")
     Private Shared ReadOnly WinRarFile As (Url As String, Hash As String) = ("https://www.rarlab.com/rar/winrar-x64-730.exe", "fd96b506f92e06f5875734f7804ac8352058b892e547f6809f5c9946b83730b5")
 
-    ''' <summary>The engine of .omni from OmniArchiver's own repository, version 0.6.0. OmniEngine.vb belongs to it: change both together.</summary>
-    Private Shared ReadOnly OmniFile As (Url As String, Hash As String) = ("https://raw.githubusercontent.com/polemarxos/OmniArchiver/842d7dc1ed04073b1a299a228bfec240645db3b8/installer/bin/engine.dll", "1963307cdb9eed87bfc3b1fdf19b565f64932eba2a5fe92888afc1a129da72a9")
+    ''' <summary>The engine of .omni from OmniArchiver's own repository, version 0.8.0. OmniEngine.vb belongs to it: change both together.</summary>
+    Private Shared ReadOnly OmniFile As (Url As String, Hash As String) = ("https://raw.githubusercontent.com/polemarxos/OmniArchiver/ab8f747f077d69d997d27443170a29dc4f38eca3/installer/bin/engine.dll", "73f2eaf4c58a64bdd741f08c8aeb037757254e7d837bcbec6e7e3151ff2a767f")
 
     Public Sub New(folder As String)
         Me.Folder = folder

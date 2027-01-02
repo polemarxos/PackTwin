@@ -25,6 +25,20 @@ Public Class OmniTool
     ''' <summary>Files go in, are replaced and go out in one pass, and the engine unpacks and compares every block while it writes it.</summary>
     Public Overrides ReadOnly Property InOnePass As Boolean = True
 
+    ''' <summary>The format this engine writes. Engines before 0.8.0 can't open it.</summary>
+    Public Const NewestFormat = 3
+    ''' <summary>The number behind the four letters at the start of an .omni; 0 = can't be read.</summary>
+    Public Shared Function FormatOf(file As String) As Integer
+        Try
+            Using fs As New FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)
+                fs.Position = 4
+                Return Math.Max(0, fs.ReadByte())
+            End Using
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+            Return 0
+        End Try
+    End Function
+
     ''' <summary>PackTwin has six levels, the engine four.</summary>
     Public Shared Function ToEngine(level As Integer) As OmniEngine.Level
         Return {OmniEngine.Level.Store, OmniEngine.Level.Fast, OmniEngine.Level.Fast, OmniEngine.Level.Normal, OmniEngine.Level.Normal, OmniEngine.Level.Best}(level)

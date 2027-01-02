@@ -41,6 +41,10 @@ Public Module OmniEngine
     End Function
     <DllImport(D)> Private Function oa_remaining(j As IntPtr) As Double
     End Function
+    <DllImport(D)> Private Function oa_learned(j As IntPtr, text As Byte(), n As Integer) As Integer
+    End Function
+    <DllImport(D)> Private Sub oa_teach(j As IntPtr, <MarshalAs(U)> text As String)
+    End Sub
     <DllImport(D)> Private Function oa_comment(h As IntPtr, text As Byte(), n As Integer) As Integer
     End Function
     <DllImport(D)> Private Function oa_level(h As IntPtr) As Integer
@@ -115,12 +119,28 @@ Public Module OmniEngine
         Return Encoding.UTF8.GetString(b, 0, If(e < 0, b.Length, e))
     End Function
 
+    ''' <summary>
+    ''' How fast this computer was in earlier jobs. Keep the text between the runs of the program (a few KB): read it at the
+    ''' start, write it when SpeedsChanged is raised. Then the time left is right from the first seconds on. "" = nothing known.
+    ''' </summary>
+    Public Property Speeds As String = ""
+    Public Event SpeedsChanged()
+    Private ReadOnly _learning As New Object
+    Private Sub Learn(h As IntPtr)
+        SyncLock _learning
+            Dim b(Math.Max(0, oa_learned(h, Nothing, 0))) As Byte
+            If b.Length < 2 Then Return
+            oa_learned(h, b, b.Length) : Speeds = Text(b)
+        End SyncLock
+        RaiseEvent SpeedsChanged()
+    End Sub
+
     ''' <summary>Progress and stop of one running job. Read it from a timer of the window.</summary>
     Public Class Job
         Friend H As IntPtr
         Private ReadOnly _gate As New Object
         Friend Sub Begin()
-            SyncLock _gate : H = oa_job() : If Stopped Then oa_stop(H)
+            SyncLock _gate : H = oa_job() : oa_teach(H, Speeds) : If Stopped Then oa_stop(H)
                 If Paused Then oa_pause(H, 1)
             End SyncLock
         End Sub
@@ -174,6 +194,7 @@ Public Module OmniEngine
             Dim ok = body(j.H), e(1023) As Byte, n(32767) As Byte
             oa_result(j.H, e, e.Length, n, n.Length)
             If Not ok Then Throw New EngineException(Text(e))
+            Learn(j.H)
             Return Text(n).Split({vbLf(0)}, StringSplitOptions.RemoveEmptyEntries).ToList()
         Finally
             j.Finish()

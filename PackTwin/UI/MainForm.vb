@@ -30,6 +30,8 @@ Public Class MainForm
         _s = s
         _store = ToolStore.Locate(AppContext.BaseDirectory, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PackTwin"))
         _book = New SpeedBook(s.Learned)
+        OmniEngine.Speeds = s.OmniSpeeds
+        AddHandler OmniEngine.SpeedsChanged, Sub() s.OmniSpeeds = OmniEngine.Speeds ' saved with the rest after each job
         _engine = New Engine(AddressOf ToolFor, AddressOf RecycleBin.Send, _book)
         _runner = New JobRunner(_engine, AddressOf AskPassword)
         ' Until 1.1 there was a window for a single pair: its last one becomes the first line.
@@ -615,6 +617,8 @@ Public Class MainForm
         End If
         If jobs.Any(Function(j) j.ToArchive AndAlso j.Result.Archive.Kind = ArchiveKind.Omni) Then
             lines.Add((T("Το .omni είναι δοκιμαστικό και η μορφή του μπορεί ακόμα να αλλάξει. Κράτα και τα αρχικά αρχεία.", "The .omni format is experimental and may still change. Keep the original files too."), False))
+            Dim older = jobs.Where(Function(j) j.ToArchive AndAlso j.Result.Archive.Exists AndAlso j.Result.Archive.Kind = ArchiveKind.Omni AndAlso OmniTool.FormatOf(j.Archive) < OmniTool.NewestFormat).ToList()
+            If older.Count > 0 Then lines.Add((T("Περνάνε στη νέα μορφή .omni και μετά ανοίγουν μόνο με OmniArchiver 1.5.0 ή νεότερο: ", "These move to the newer .omni format and then open only with OmniArchiver 1.5.0 or newer: ") & Names(older, Function(p) 1), True))
         End If
         lines.Add((T("Χρόνος: ", "Time: ") & Fmt.About(sum.Seconds) & Guessed(sum.Rough), False))
         If jobs.All(Function(j) RecycleBin.Has(If(j.ToArchive, j.Archive, j.Folder))) Then

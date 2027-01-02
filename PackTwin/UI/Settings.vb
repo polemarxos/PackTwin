@@ -21,6 +21,8 @@ Public Class Settings
     ''' <summary>Measured bytes per second for each kind of work, for the time estimates.</summary>
     ''' <summary>How long work takes on this computer (SpeedBook).</summary>
     Public Property Learned As New Dictionary(Of String, Double())
+    ''' <summary>The same, as the .omni engine keeps it.</summary>
+    Public Property OmniSpeeds As String = ""
     Public Property Pairs As New List(Of Pair)
     ''' <summary>The archive list.</summary>
     Public Property Jobs As New List(Of Job)

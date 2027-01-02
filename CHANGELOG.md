@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.2
+
+- **.omni: OmniArchiver's engine 0.8.0.** It uses all the cores of the processor, so it is faster on computers with many cores. The archives can come out up to about 3 % larger.
+- It remembers how fast this computer was with .omni, so the time left is closer from the second time on.
+- It writes a newer .omni format. Older archives open as before, but one that is made or changed now needs **OmniArchiver 1.5.0 or newer**. PackTwin tells you before it changes an older one.
+- The new engine (1.4 MB) is downloaded by itself the next time you use an .omni.
+
 ## 1.3.1
 
 - The time is worked out anew, before and during the work. It now depends on your processor, on how many files there are and on what they are: photos, videos and other packed files take another time than documents.
